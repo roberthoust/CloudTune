@@ -3,6 +3,7 @@ import SwiftUI
 struct LibraryView: View {
     @EnvironmentObject var libraryVM: LibraryViewModel
     @EnvironmentObject var importState: ImportState
+    @EnvironmentObject var playbackVM: PlaybackViewModel
 
     @State private var showFolderPicker = false
     @State private var showFolderManager = false
@@ -17,7 +18,13 @@ struct LibraryView: View {
             NavigationStack {
                 Group {
                     if showWelcome {
-                        WelcomeView { showFolderPicker = true }
+                        WelcomeView(onAddFolder: { showFolderPicker = true },
+                                    onTrySample: DemoSong.song.map { demo in
+                                        {
+                                            playbackVM.play(song: demo, in: [demo], contextName: "Sample Song")
+                                            playbackVM.showPlayer = true
+                                        }
+                                    })
                     } else {
                         ScrollView {
                             VStack(alignment: .leading, spacing: 24) {

@@ -9,15 +9,17 @@ import SwiftUI
 
 struct WelcomeView: View {
     let onAddFolder: () -> Void
+    /// Plays the bundled sample song; nil hides the button.
+    var onTrySample: (() -> Void)? = nil
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 32) {
-                VStack(spacing: 14) {
+            VStack(spacing: 24) {
+                VStack(spacing: 12) {
                     Image(systemName: "music.note")
                         .font(.system(size: 40, weight: .semibold))
                         .foregroundStyle(.white)
-                        .frame(width: 88, height: 88)
+                        .frame(width: 76, height: 76)
                         .background(
                             RoundedRectangle(cornerRadius: 22, style: .continuous)
                                 .fill(LinearGradient(colors: [Color("appAccent"), Color("appAccent").opacity(0.7)],
@@ -34,7 +36,7 @@ struct WelcomeView: View {
                         .multilineTextAlignment(.center)
                 }
 
-                VStack(alignment: .leading, spacing: 22) {
+                VStack(alignment: .leading, spacing: 16) {
                     step("folder.badge.plus", "Add a music folder",
                          "Pick any folder in Files: on this iPhone, in iCloud Drive, or on a connected drive.")
                     step("wand.and.stars", "It tidies itself up",
@@ -53,6 +55,16 @@ struct WelcomeView: View {
                     .buttonStyle(.borderedProminent)
                     .buttonBorderShape(.roundedRectangle(radius: 14))
 
+                    if let onTrySample {
+                        Button(action: onTrySample) {
+                            Label("Try a Sample Song", systemImage: "play.circle")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity, minHeight: 50)
+                        }
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.roundedRectangle(radius: 14))
+                    }
+
                     Text("Tip: one folder per album works best, or one folder holding them all.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -60,7 +72,7 @@ struct WelcomeView: View {
                 }
             }
             .padding(.horizontal, 24)
-            .padding(.vertical, 32)
+            .padding(.vertical, 16)
             .frame(maxWidth: 520)
             .frame(maxWidth: .infinity)
         }

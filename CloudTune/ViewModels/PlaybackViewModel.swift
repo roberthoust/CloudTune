@@ -201,6 +201,7 @@ class PlaybackViewModel: NSObject, ObservableObject {
         path.hasPrefix(docs) ||
         path.hasPrefix(lib)  ||
         path.hasPrefix(tmp)  ||
+        path.hasPrefix(Bundle.main.bundleURL.standardizedFileURL.resolvingSymlinksInPath().path) ||  // e.g. the demo song
         (myGroupPath != nil && path.hasPrefix(myGroupPath!))
         
         return !inSandbox

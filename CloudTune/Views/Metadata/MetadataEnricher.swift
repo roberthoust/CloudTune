@@ -35,11 +35,7 @@
 //  │                                                                            │
 //  │ 4) COVER ART ARCHIVE (if we have release or release-group):                │
 //  │    - Try /release/<id>/front-250, then /release-group/<id>/front-250      │
-//  │    - Cache in-memory, write JPEG sidecar next to audio file.               │
-//  │                                                                            │
-//  │ 6) WRITE SIDECAR JSON                                                      │
-//  │    - .metadata/<filename>.json with: source, confidence, title, artist,    │
-//  │      album, year, track, disc, duration, MBID, externalURL.               │
+//  │    - Cache in memory. Nothing is written next to the user's audio files.   │
 //  └────────────────────────────────────────────────────────────────────────────┘
 //
 //  Notes
@@ -558,16 +554,15 @@ final class MetadataEnricher {
         isPlaceholder(song.title) || isPlaceholder(song.artist) || isPlaceholder(song.album) || song.duration <= 0
     }
 
-    /// Main entry: Local tags → folder hints → filename → MusicBrainz → Artwork → Save sidecar
+    /// Main entry: Local tags → folder hints → filename → MusicBrainz → Artwork
     static func enrich(_ song: Song) async throws -> Song {
         let working = enrichLocal(song)
         let hints = folderHints(from: song.url)
         let nameNoExt = song.url.deletingPathExtension().lastPathComponent
         let parsed = splitArtistTitle(nameNoExt, fallbackArtist: working.artist.isEmpty ? nil : working.artist)
 
-        // EARLY EXIT — If we now have good title/artist/album/duration, persist and return.
+        // EARLY EXIT — If we now have good title/artist/album/duration, we're done.
         if !needsOnlineLookup(working) {
-            saveSidecar(for: working, confidence: 1.0, queryUsed: "local")
             return working
         }
 
@@ -623,7 +618,7 @@ final class MetadataEnricher {
         return working
     }
 
-    /// Steps 3–6: MusicBrainz, cover art, sidecar. Slow (rate-limited network), run in the background.
+    /// Steps 3–4: MusicBrainz, cover art. Slow (rate-limited network), run in the background.
     private static func enrichOnline(_ cleaned: Song, original song: Song,
                                      hints: (artist: String?, album: String?),
                                      parsed: (artist: String?, title: String)) async -> Song {
@@ -721,43 +716,9 @@ final class MetadataEnricher {
             }
         }
 
-        // STEP 6 — WRITE SIDECAR (diagnostics & provenance)
-        // We persist source + confidence + core tags next to the audio for later debugging.
-        saveSidecar(for: working, confidence: max(confidenceUsed, working.title.isEmpty ? 0 : 0.6), queryUsed: queryUsed)
         return working
     }
 
-    // MARK: - Sidecar save (JSON next to file)
-    /// Persists a JSON sidecar in `.metadata/` next to the audio file including:
-    ///   source (which queries were used), rounded confidence, core tags, MBID, externalURL.
-    /// This makes later debugging and incremental rescans deterministic and observable.
-    private static func saveSidecar(for song: Song, confidence: Double, queryUsed: String) {
-        let meta: [String: Any] = [
-            "source": queryUsed.isEmpty ? "local" : queryUsed,
-            "confidence": Double(round(confidence * 100)) / 100.0,
-            "title": song.title,
-            "artist": song.artist,
-            "album": song.album,
-            "year": song.year,
-            "trackNumber": song.trackNumber,
-            "discNumber": song.discNumber,
-            "duration": song.duration,
-            "musicBrainzReleaseID": song.musicBrainzReleaseID ?? "",
-            "externalURL": song.externalURL ?? ""
-        ]
-
-        let parent = song.url.deletingLastPathComponent()
-        let metadataFolder = parent.appendingPathComponent(".metadata")
-        do {
-            try FileManager.default.createDirectory(at: metadataFolder, withIntermediateDirectories: true)
-            let file = metadataFolder.appendingPathComponent(song.url.deletingPathExtension().lastPathComponent + ".json")
-            let data = try JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys])
-            try data.write(to: file, options: [.atomic])
-            log.debug("Sidecar written → \(file.path, privacy: .public)")
-        } catch {
-            log.error("Sidecar write failed: \(error.localizedDescription, privacy: .public)")
-        }
-    }
 }
 
 // MARK: - Compatibility shim (keeps older call sites compiling)
