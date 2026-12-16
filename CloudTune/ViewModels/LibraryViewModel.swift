@@ -92,6 +92,7 @@ final class LibraryViewModel: ObservableObject {
             .compactMapValues { $0.first }
             .values
         savedFolders = Array(uniqueFolders)
+        cleanUpLegacySidecarsOnce()
 
         // 2) Load from the database (importing the old JSON files the first time).
         //    Song paths are rebuilt from each folder's current location, so a moved
@@ -506,15 +507,22 @@ final class LibraryViewModel: ObservableObject {
         songs.map { var s = $0; s.album = albumName; return s }
     }
 
-    /// Delete sidecar files we created (optional cleanup so art/json don’t keep albums visible).
+    /// Delete the `.metadata` JSON an older version wrote for this song (only if CloudTune wrote it).
+    /// Never deletes images or anything else in the user's folder.
     private func deleteSidecarsIfPresent(for url: URL, fm: FileManager) {
-        let folder = url.deletingLastPathComponent()
-        let stem = url.deletingPathExtension().lastPathComponent
-        let jpg  = folder.appendingPathComponent(stem).appendingPathExtension("jpg")
-        let metaDir = folder.appendingPathComponent(".metadata")
-        let json = metaDir.appendingPathComponent(stem).appendingPathExtension("json")
-        _ = try? fm.removeItem(at: jpg)
-        _ = try? fm.removeItem(at: json)
+        LegacySidecars.remove(for: url, fileManager: fm)
+    }
+
+    /// One-time: remove `.metadata` files older versions wrote into the user's music folders.
+    private func cleanUpLegacySidecarsOnce() {
+        let key = "cleanup.legacySidecars.v1"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        let folders = savedFolders
+        Task.detached(priority: .background) {
+            let removed = folders.reduce(0) { $0 + LegacySidecars.cleanUp(in: $1) }
+            if removed > 0 { print("🧹 Removed \(removed) old .metadata files from music folders") }
+            UserDefaults.standard.set(true, forKey: key)
+        }
     }
 }
 

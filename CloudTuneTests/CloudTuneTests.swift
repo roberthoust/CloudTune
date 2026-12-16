@@ -326,4 +326,56 @@ struct CloudTuneTests {
         #expect(db.albumInfo(key: "missing")?.found == false)
         #expect(db.albumInfo(key: "nope") == nil)
     }
+
+    // MARK: - Nothing is written into users' folders
+
+    @Test func legacySidecarCleanupOnlyRemovesOurFiles() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("sidecars-\(UUID().uuidString)")
+        let album = root.appendingPathComponent("Album")
+        let meta = album.appendingPathComponent(".metadata")
+        try fm.createDirectory(at: meta, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let song = album.appendingPathComponent("01 Song.mp3")
+        try Data("audio".utf8).write(to: song)
+        let cover = album.appendingPathComponent("01 Song.jpg")              // the user's own image
+        try Data("jpg".utf8).write(to: cover)
+        let ours = meta.appendingPathComponent("01 Song.json")
+        try JSONSerialization.data(withJSONObject: ["source": "local", "confidence": 1.0, "title": "Song",
+                                                    "artist": "A", "album": "Album", "musicBrainzReleaseID": ""])
+            .write(to: ours)
+        let theirs = meta.appendingPathComponent("notes.json")                 // some other app's file
+        try Data(#"{"hello":"world"}"#.utf8).write(to: theirs)
+
+        LegacySidecars.remove(for: song)
+        #expect(!fm.fileExists(atPath: ours.path))
+        #expect(fm.fileExists(atPath: theirs.path))      // not ours: kept
+        #expect(fm.fileExists(atPath: cover.path))       // images are never touched
+        #expect(fm.fileExists(atPath: song.path))
+        #expect(fm.fileExists(atPath: meta.path))        // still holds another file
+
+        // Folder-wide cleanup removes ours and the folder once it's empty.
+        try JSONSerialization.data(withJSONObject: ["source": "x", "confidence": 0.6, "title": "T",
+                                                    "artist": "A", "album": "B", "musicBrainzReleaseID": "id"])
+            .write(to: meta.appendingPathComponent("02 Other.json"))
+        try fm.removeItem(at: theirs)
+        #expect(LegacySidecars.cleanUp(in: root) == 1)
+        #expect(!fm.fileExists(atPath: meta.path))
+        #expect(fm.fileExists(atPath: cover.path))
+    }
+
+    @Test func enrichingASongWritesNothingIntoItsFolder() async throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent("nowrite-\(UUID().uuidString)")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("Artist - Title.mp3")
+        try Data("not really audio".utf8).write(to: file)
+
+        // Complete tags: takes the offline early exit (which used to write a sidecar).
+        let song = Song(title: "Title", artist: "Artist", album: "Album", duration: 120, url: file)
+        _ = try await MetadataEnricher.enrich(song)
+        #expect(try fm.contentsOfDirectory(atPath: folder.path) == ["Artist - Title.mp3"])
+    }
 }

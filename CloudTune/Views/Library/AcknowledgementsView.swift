@@ -20,6 +20,12 @@ struct AcknowledgementsView: View {
                        "https://coverartarchive.org")
             }
 
+            Section("Sample song") {
+                credit("“Study and Relax” by Kevin MacLeod",
+                       "The sample song is dedicated to the public domain (CC0 1.0) and was shared through FreePD. Trimmed to 90 seconds.",
+                       "https://creativecommons.org/publicdomain/zero/1.0/")
+            }
+
             Section("Open source") {
                 NavigationLink {
                     LicenseView(name: "GRDB", license: Self.grdbLicense)

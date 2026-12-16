@@ -29,6 +29,7 @@ final class AudioEngine {
             path.hasPrefix(docs) ||
             path.hasPrefix(lib)  ||
             path.hasPrefix(tmp)  ||
+            path.hasPrefix(Bundle.main.bundleURL.standardizedFileURL.resolvingSymlinksInPath().path) ||  // e.g. the demo song
             (myGroupPath != nil && path.hasPrefix(myGroupPath!))
 
         // Comment out if too chatty.
