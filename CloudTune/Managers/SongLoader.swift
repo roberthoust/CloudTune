@@ -107,7 +107,7 @@ class SongLoader {
         return scan
     }
 
-    /// Slow path for one song: MusicBrainz / Cover Art Archive / Deezer. Rate-limited; run in the background.
+    /// Slow path for one song: MusicBrainz / Cover Art Archive. Rate-limited; run in the background.
     /// Returns the improved song, keeping `shown`'s ID and artwork unless real cover art was found.
     static func lookUpOnline(raw: Song, shown: Song) async -> Song {
         guard var enriched = try? await MetadataEnricher.enrich(raw) else { return shown }
