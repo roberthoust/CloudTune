@@ -14,6 +14,11 @@ final class LibraryViewModel: ObservableObject {
     @Published private(set) var savedFolders: [URL] = []
     /// Songs imported on their own (Import Songs), not through a folder. Played from where they are.
     @Published private(set) var importedFiles: [URL] = []
+    /// Folders added from cloud services (Dropbox).
+    @Published private(set) var cloudFolders: [CloudFolder] = []
+    /// Songs removed from the library while their folder stays (restorable from Sources).
+    @Published private(set) var hiddenSongs: [HiddenSong] = []
+    private var hiddenIDs: Set<String> { Set(hiddenSongs.map(\.id)) }
     /// Folders (or single songs) CloudTune can't open any more, by bookmark key (their original path).
     @Published private(set) var unreachableSources: [String] = []
     @Published private(set) var playlists: [Playlist] = []
@@ -71,6 +76,7 @@ final class LibraryViewModel: ObservableObject {
 
     init() {
         albumMappings = AlbumMappingStore.load()
+        CloudDownloads.shared.onDownloaded = { [weak self] song in await self?.readCloudTags(for: song) }
 
         Task { await loadLibraryOnLaunch() }
     }
@@ -113,12 +119,22 @@ final class LibraryViewModel: ObservableObject {
                                         bookmarkKeys: allKeys)
             return db.fetchSongs()
         }.value
+        cloudFolders = await Task.detached { db.fetchCloudFolders() }.value
+        hiddenSongs = await Task.detached { db.fetchHiddenSongs() }.value
 
         if !stored.isEmpty {
             // 3) Fast start from the database, then drop anything whose file is gone (memory only).
             self.songs = stored
             ArtworkThumbnails.shared.prewarm(stored.compactMap(\.artworkID))
             scheduleRebuildAlbumBuckets()
+            // Dropbox songs whose tags haven't been read (added offline, or by an older version
+            // that guessed track numbers from the album lookup): read them now. Once for all songs.
+            let rereadKey = "cloud.tagsReread.v1"
+            let rereadAll = !UserDefaults.standard.bool(forKey: rereadKey)
+            readCloudTagsAhead(stored.filter { song in
+                song.cloud != nil && (rereadAll || song.artist.isEmpty || song.trackNumber == 0)
+            })
+            UserDefaults.standard.set(true, forKey: rereadKey)
             hasLoadedLibrary = true
             _ = await pruneMissingFiles(updateDisk: false)
             startAlbumLookups()
@@ -183,11 +199,141 @@ final class LibraryViewModel: ObservableObject {
     // MARK: - Import / Scan
 
     func loadSongs(from folderURL: URL) async {
-        await importAndEnrich(folderURL)
+        await importAndEnrich(folderURL, addedByUser: false)   // a rescan: hidden songs stay hidden
     }
 
     /// Import a folder: songs appear as soon as their tags are read; songs with
     /// incomplete tags are then looked up online in the background and updated in place.
+    // MARK: - Cloud folders (Dropbox)
+
+    /// Adds a Dropbox folder's songs (those directly inside it, like local folders). Nothing is
+    /// downloaded yet: songs download when played, then their tags are read. Returns how many were added.
+    @discardableResult
+    func addDropboxFolder(_ folder: DropboxEntry, files: [DropboxEntry]) -> Int {
+        guard let path = folder.pathDisplay ?? folder.pathLower else { return 0 }
+        let key = CloudFile.dropboxFolderKey(path: folder.pathLower ?? path)
+        let cloudFolder = CloudFolder(key: key, name: folder.name.isEmpty ? "Dropbox" : folder.name,
+                                      provider: "dropbox", path: path)
+
+        // A folder named "Artist - Album" is a good start for files without tags.
+        var folderArtist = ""
+        var folderAlbum = cloudFolder.name
+        let parts = cloudFolder.name.components(separatedBy: " - ")
+        if parts.count == 2, !parts[0].trimmingCharacters(in: .whitespaces).isEmpty,
+           !parts[1].trimmingCharacters(in: .whitespaces).isEmpty {
+            folderArtist = parts[0].trimmingCharacters(in: .whitespaces)
+            folderAlbum = parts[1].trimmingCharacters(in: .whitespaces)
+        }
+
+        // Adding the folder again on purpose brings back songs hidden from it.
+        unhideSongs(inFolder: key)
+        let existing = Set(songs.map(\.id))
+        let added: [Song] = files.filter(\.isAudio).compactMap { file in
+            let id = "dropbox:\(file.id)"
+            guard !existing.contains(id), let filePath = file.pathDisplay ?? file.pathLower else { return nil }
+            let cloud = CloudFile(provider: "dropbox", fileID: file.id, path: filePath, folderKey: key)
+            // Until it's downloaded, all we know is the file name and folder.
+            let stem = (file.name as NSString).deletingPathExtension
+            let leading = Int(stem.prefix { $0.isNumber }) ?? 0      // "03 - Title" → track 3
+            let track = (1...99).contains(leading) ? leading : 0
+            var song = Song(id: id, title: SongTitle.cleaned(stem, artist: folderArtist, trackNumber: track),
+                            artist: folderArtist, album: folderAlbum, duration: 0, url: cloud.localURL,
+                            artworkID: SongLoader.defaultCoverArtworkID, cloud: cloud)
+            song.trackNumber = track
+            return song
+        }
+
+        if !cloudFolders.contains(cloudFolder) { cloudFolders.append(cloudFolder) }
+        db.saveCloudFolder(cloudFolder)
+        guard !added.isEmpty else { return 0 }
+        songs.append(contentsOf: added)
+        db.saveSongs(added)
+        scheduleRebuildAlbumBuckets()
+        readCloudTagsAhead(added)
+        return added.count
+    }
+
+    /// Removes a cloud folder and its songs from the library, and deletes their downloaded copies.
+    /// Nothing in the cloud is touched.
+    func removeCloudFolder(_ folder: CloudFolder) {
+        let removed = songs.filter { $0.cloud?.folderKey == folder.key }
+        CloudDownloads.shared.removeDownloads(for: removed)
+        let ids = Set(removed.map(\.id))
+        songs.removeAll { ids.contains($0.id) }
+        for id in ids { songMetadataCache.removeValue(forKey: id) }
+        cloudFolders.removeAll { $0.key == folder.key }
+        hiddenSongs.removeAll { $0.folderKey == folder.key }
+        db.deleteFolder(key: folder.key)                // also forgets its hidden songs
+        scheduleRebuildAlbumBuckets()
+    }
+
+    /// After a cloud song downloads: fill in what its tags know (title, artist, album, cover,
+    /// length), then let the album lookup fill the rest.
+    func readCloudTags(for song: Song) async {
+        let tags = await FileTags.read(song.url)
+        if await applyTags(tags, toSongID: song.id) { startAlbumLookups() }
+    }
+
+    /// Cloud songs still waiting for their tags to be read ahead (by song id).
+    private var cloudTagQueue: [Song] = []
+    private var cloudTagTask: Task<Void, Never>?
+
+    /// Reads the tags of cloud songs from the start of each file (no full download), so a newly
+    /// added folder shows its real titles, artist, album and cover, then looks up album details.
+    func readCloudTagsAhead(_ list: [Song]) {
+        let queued = Set(cloudTagQueue.map(\.id))
+        cloudTagQueue += list.filter { $0.cloud != nil && !queued.contains($0.id) }
+        guard cloudTagTask == nil, !cloudTagQueue.isEmpty else { return }
+        cloudTagTask = Task { [weak self] in
+            while let self, !self.cloudTagQueue.isEmpty {
+                let batch = Array(self.cloudTagQueue.prefix(4))   // a few at a time
+                self.cloudTagQueue.removeFirst(batch.count)
+                let results = await withTaskGroup(of: (String, FileTags).self) { group in
+                    for song in batch {
+                        group.addTask { (song.id, await CloudDownloads.shared.readTagsAhead(song)) }
+                    }
+                    var out: [(String, FileTags)] = []
+                    for await r in group { out.append(r) }
+                    return out
+                }
+                for (id, tags) in results where !tags.isEmpty {
+                    await self.applyTags(tags, toSongID: id)
+                }
+            }
+            self?.cloudTagTask = nil
+            self?.startAlbumLookups()
+        }
+    }
+
+    /// Fills a song's details from its tags. Returns whether anything changed.
+    @discardableResult
+    private func applyTags(_ tags: FileTags, toSongID id: String) async -> Bool {
+        var artworkID: String?
+        if let art = tags.artwork {
+            artworkID = await Task.detached { ArtworkStore.shared.save(art) }.value
+        }
+        guard let i = songs.firstIndex(where: { $0.id == id }) else { return false }
+        var s = songs[i]
+        if let artist = tags.artist { s.artist = artist }
+        if let album = tags.album { s.album = album }
+        if let track = tags.trackNumber {
+            s.trackNumber = track
+        } else if let path = s.cloud?.path {
+            // No track tag: a file name like "03 - Song" is more reliable than an album-lookup guess.
+            let stem = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+            if let n = Int(stem.prefix { $0.isNumber }), (1...99).contains(n) { s.trackNumber = n }
+        }
+        if let title = tags.title { s.title = SongTitle.cleaned(title, artist: s.artist, trackNumber: s.trackNumber) }
+        if let duration = tags.duration { s.duration = duration }
+        if let artworkID { s.artworkID = artworkID }
+        guard s != songs[i] else { return false }
+        songs[i] = s
+        songMetadataCache.removeValue(forKey: s.id)
+        db.saveSongs([s])
+        scheduleRebuildAlbumBuckets()
+        return true
+    }
+
     /// Forget folders/songs that can't be opened any more (their files aren't touched).
     func forgetUnreachableSources() {
         for key in unreachableSources {
@@ -206,11 +352,18 @@ final class LibraryViewModel: ObservableObject {
 
     /// Returns how many songs the folder had (0: nothing playable directly inside it).
     @discardableResult
-    func importAndEnrich(_ folderURL: URL) async -> Int {
+    func importAndEnrich(_ folderURL: URL, addedByUser: Bool = true) async -> Int {
         // Re-adding a folder that couldn't be opened clears its warning.
         unreachableSources.removeAll { $0 == BookmarkStore.shared.key(forFolder: folderURL) }
+        // Adding the folder again on purpose brings back songs hidden from it.
+        if addedByUser { unhideSongs(inFolder: BookmarkStore.shared.key(forFolder: folderURL)) }
+        let wasInLibrary = savedFolders.contains { $0.standardizedFileURL.path == folderURL.standardizedFileURL.path }
         let result = await loadAndEnrichSongs(from: folderURL)
-        guard !result.songs.isEmpty else { return 0 }
+        guard !result.songs.isEmpty else {
+            // A newly picked folder with no songs isn't kept (the picker already saved it).
+            if !wasInLibrary { BookmarkStore.shared.removeBookmark(forFolderPath: folderURL.path) }
+            return 0
+        }
         await appendSongs(result.songs, from: folderURL)
         BookmarkStore.shared.saveBookmark(forFolder: folderURL)
         startOnlineLookups(result.needsLookup, in: folderURL)
@@ -245,6 +398,94 @@ final class LibraryViewModel: ObservableObject {
         scheduleRebuildAlbumBuckets()
         startOnlineLookups(scan.needsLookup, in: nil)
         return added.count
+    }
+
+    // MARK: - Removing songs and restoring them
+
+    /// Whether this song was imported on its own (not as part of a folder).
+    func isImportedOnItsOwn(_ song: Song) -> Bool {
+        guard song.cloud == nil else { return false }
+        let path = BookmarkStore.normalizePath(song.url.path)
+        return importedFiles.contains { BookmarkStore.normalizePath($0.path) == path }
+    }
+
+    /// Removes songs from the library. Nothing is deleted from the phone or Dropbox:
+    /// - songs imported on their own are forgotten;
+    /// - when every song of a folder (local or Dropbox) is removed, the folder itself is removed,
+    ///   so adding it again later brings everything back;
+    /// - other songs from a folder are hidden, so they don't come back when the folder is
+    ///   scanned again, and can be restored from Sources (or by adding the folder again).
+    /// Downloaded copies of Dropbox songs are deleted to free space.
+    func removeFromLibrary(_ list: [Song]) {
+        let singles = list.filter(isImportedOnItsOwn)
+        for song in singles { removeImportedFile(song.url) }
+
+        // Whole folders: remove the folder rather than hiding each song.
+        var handled = Set(singles.map(\.id))
+        let removing = Set(list.map(\.id))
+        let wholeCloud = cloudFolders.filter { folder in
+            let ids = songs(inCloudFolder: folder).map(\.id)
+            return !ids.isEmpty && ids.allSatisfy(removing.contains)
+        }
+        let wholeLocal = savedFolders.filter { folder in
+            let ids = songs(in: folder).map(\.id)
+            return !ids.isEmpty && ids.allSatisfy(removing.contains)
+        }
+        for folder in wholeCloud {
+            handled.formUnion(songs(inCloudFolder: folder).map(\.id))
+            removeCloudFolder(folder)
+        }
+        for folder in wholeLocal {
+            handled.formUnion(songs(in: folder).map(\.id))
+            removeFolder(folder)
+        }
+
+        let toHide = list.filter { !handled.contains($0.id) }
+        guard !toHide.isEmpty else { return }
+        CloudDownloads.shared.removeDownloads(for: toHide)
+        let ids = Set(toHide.map(\.id))
+        songs.removeAll { ids.contains($0.id) }
+        for id in ids { songMetadataCache.removeValue(forKey: id) }
+        let now = Date()
+        hiddenSongs.insert(contentsOf: toHide.map { HiddenSong(song: $0, folderKey: folderKey(of: $0), hiddenAt: now) }, at: 0)
+        db.hideSongs(toHide)
+        scheduleRebuildAlbumBuckets()
+    }
+
+    /// Forgets the hidden songs of a folder the user is adding again (they're added from the folder).
+    private func unhideSongs(inFolder key: String) {
+        let ids = hiddenSongs.filter { $0.folderKey == key }.map(\.id)
+        guard !ids.isEmpty else { return }
+        hiddenSongs.removeAll { $0.folderKey == key }
+        db.unhideSongs(ids: ids)
+    }
+
+    /// Puts hidden songs back in the library.
+    func restore(_ hidden: [HiddenSong]) {
+        guard !hidden.isEmpty else { return }
+        let ids = Set(hidden.map(\.id))
+        hiddenSongs.removeAll { ids.contains($0.id) }
+        db.unhideSongs(ids: Array(ids))
+        let inLibrary = Set(songs.map(\.id))
+        let back = hidden.map(\.song).filter { !inLibrary.contains($0.id) }
+        songs.append(contentsOf: back)
+        db.saveSongs(back)
+        scheduleRebuildAlbumBuckets()
+    }
+
+    /// The library folder a song belongs to (Dropbox folder key or local bookmark key).
+    private func folderKey(of song: Song) -> String? {
+        if let cloud = song.cloud { return cloud.folderKey }
+        let path = BookmarkStore.normalizePath(song.url.path)
+        let folder = savedFolders
+            .filter { let base = BookmarkStore.normalizePath($0.path); return path.hasPrefix(base + "/") }
+            .max { $0.path.count < $1.path.count }
+        return folder.map { BookmarkStore.shared.key(forFolder: $0) }
+    }
+
+    /// Songs of a Dropbox folder in the library.
+    func songs(inCloudFolder folder: CloudFolder) -> [Song] {
+        songs.filter { $0.cloud?.folderKey == folder.key }
     }
 
     /// Remove a song that was imported on its own (the file itself is untouched).
@@ -466,7 +707,8 @@ final class LibraryViewModel: ObservableObject {
 
         // De-dup by URL, append, persist just the new songs
         let existingURLs = Set(songs.map { $0.url })
-        let filtered = newSongs.filter { !existingURLs.contains($0.url) }
+        let hidden = hiddenIDs                                   // removed songs stay removed
+        let filtered = newSongs.filter { !existingURLs.contains($0.url) && !hidden.contains($0.id) }
         if !filtered.isEmpty {
             self.songs.append(contentsOf: filtered)
             ArtworkThumbnails.shared.prewarm(filtered.compactMap(\.artworkID))
@@ -482,11 +724,12 @@ final class LibraryViewModel: ObservableObject {
         let target = folder.standardizedFileURL.path
         let fm = FileManager.default
 
-        // Remove songs and optional sidecars that live beneath the folder
-        let removed = songs.filter { $0.url.standardizedFileURL.path.hasPrefix(target) }
+        // Remove this folder's songs (not those of another imported folder inside it).
+        let removed = songs(in: folder)
         for s in removed { deleteSidecarsIfPresent(for: s.url, fm: fm) }
+        let removedIDs = Set(removed.map(\.id))
 
-        songs.removeAll { $0.url.standardizedFileURL.path.hasPrefix(target) }
+        songs.removeAll { removedIDs.contains($0.id) }
         savedFolders.removeAll { $0.standardizedFileURL.path == target }
 
         // Drop caches for removed songs
@@ -494,7 +737,9 @@ final class LibraryViewModel: ObservableObject {
 
         // Clean persistence
         db.deleteSongs(ids: removed.map(\.id))
-        db.deleteFolder(key: BookmarkStore.shared.key(forFolder: folder))
+        let folderKey = BookmarkStore.shared.key(forFolder: folder)
+        hiddenSongs.removeAll { $0.folderKey == folderKey }
+        db.deleteFolder(key: folderKey)                 // also forgets its hidden songs
         BookmarkStore.shared.removeBookmark(forFolderPath: folder.path)
         albumMappings.removeValue(forKey: folder.path)
         AlbumMappingStore.save(albumMappings)
@@ -505,7 +750,7 @@ final class LibraryViewModel: ObservableObject {
     /// OR whose URL belongs to a different app container.
     @discardableResult
     func pruneMissingFiles(updateDisk: Bool = true) async -> Int {
-        let snapshot = songs
+        let snapshot = songs.filter { $0.cloud == nil }   // cloud songs live in the cloud until downloaded
         let myContainer = currentContainerID()
 
         // File checks run off the main thread; the library itself is only changed on the main actor.
@@ -538,7 +783,7 @@ final class LibraryViewModel: ObservableObject {
     func forceRemoveStaleAlbums() async {
         // Group by album; if all songs in a group are missing, remove all of them.
         let fm = FileManager.default
-        let grouped = Dictionary(grouping: songs, by: \.album)
+        let grouped = Dictionary(grouping: songs.filter { $0.cloud == nil }, by: \.album)
 
         var idsToRemove = Set<Song.ID>()
         for (_, group) in grouped {
@@ -596,7 +841,7 @@ final class LibraryViewModel: ObservableObject {
 }
 
 // MARK: - Small utilities
-private extension Array {
+extension Array {
     func chunked(into size: Int) -> [[Element]] {
         guard size > 0 else { return [self] }
         var result: [[Element]] = []
@@ -613,7 +858,17 @@ private extension Array {
 
 // LibraryViewModel.swift
 extension LibraryViewModel {
+    /// Songs of an imported folder. A song in a folder that's inside another imported folder
+    /// belongs to the inner one only.
     func songs(in folder: URL) -> [Song] {
-        songs.filter { $0.fileURL.path.hasPrefix(folder.standardizedFileURL.path) }
+        let target = folder.standardizedFileURL.path
+        let folders = savedFolders.map { $0.standardizedFileURL.path }
+        return songs.filter { $0.cloud == nil && Self.owningFolder(ofPath: $0.url.standardizedFileURL.path, among: folders) == target }
+    }
+
+    /// The closest of `folders` (standardized paths) that contains `path`.
+    nonisolated static func owningFolder(ofPath path: String, among folders: [String]) -> String? {
+        folders.filter { path == $0 || path.hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/") }
+            .max { $0.count < $1.count }
     }
 }

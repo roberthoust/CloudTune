@@ -146,6 +146,20 @@ final class LibraryDatabase {
             }
         }
 
+        // Songs the user removed from a folder they still have. Kept so a rescan doesn't bring
+        // them back, and so they can be restored (the whole song is saved as JSON).
+        migrator.registerMigration("v6-hidden-songs") { db in
+            try db.create(table: "hiddenSong") { t in
+                t.primaryKey("id", .text)
+                t.column("folderKey", .text)               // the folder it came from (nil: none)
+                t.column("title", .text).notNull()
+                t.column("artist", .text).notNull()
+                t.column("songJSON", .text).notNull()
+                t.column("hiddenAt", .datetime).notNull()
+            }
+            try db.create(index: "hiddenSong_folderKey", on: "hiddenSong", columns: ["folderKey"])
+        }
+
         return migrator
     }
 
@@ -211,9 +225,22 @@ final class LibraryDatabase {
             externalURL = song.externalURL; tags = song.tags
             self.folderID = folderID; self.relativePath = relativePath
             localPath = song.url.path
+            if let cloud = song.cloud {
+                // Cloud songs: folder = the cloud folder they were added with, path = their cloud path.
+                source = cloud.provider; remoteID = cloud.fileID
+                self.folderID = cloud.folderKey; self.relativePath = cloud.path
+                localPath = nil; downloadState = "none"
+            }
         }
 
         func song(folderURLs: [String: URL]) -> Song {
+            if source != "local", let remoteID, let relativePath {
+                let cloud = CloudFile(provider: source, fileID: remoteID, path: relativePath, folderKey: folderID ?? "")
+                return Song(id: id, title: title, artist: artist, album: album, duration: duration, url: cloud.localURL,
+                            artworkID: artworkID, musicBrainzReleaseID: musicBrainzReleaseID,
+                            genre: genre, year: year, trackNumber: trackNumber, discNumber: discNumber,
+                            externalURL: externalURL, tags: tags, cloud: cloud)
+            }
             let url: URL
             if let folderID, let base = folderURLs[folderID], let relativePath {
                 // An empty relative path means the source is the song file itself (imported on its own).
@@ -261,12 +288,30 @@ final class LibraryDatabase {
         }
     }
 
+    /// A folder added from a cloud service. `path` is its display path there.
+    func saveCloudFolder(_ folder: CloudFolder) {
+        writeQueue.async { [self] in
+            write("saveCloudFolder") { db in
+                try FolderRecord(id: folder.key, name: folder.name, source: folder.provider, remoteID: folder.path).save(db)
+            }
+        }
+    }
+
+    /// Cloud folders in the library, oldest first. Blocking; call off the main thread.
+    func fetchCloudFolders() -> [CloudFolder] {
+        readAfterWrites("fetchCloudFolders") { db in
+            try FolderRecord.filter(Column("source") != "local").order(Column("addedAt")).fetchAll(db)
+                .map { CloudFolder(key: $0.id, name: $0.name, provider: $0.source, path: $0.remoteID ?? "") }
+        }
+    }
+
     /// Removes a folder and every song stored under it.
     func deleteFolder(key: String) {
         writeQueue.async { [self] in
             folderLocations.removeValue(forKey: key)
             write("deleteFolder") { db in
                 try SongRecord.filter(Column("folderID") == key).deleteAll(db)
+                try HiddenSongRecord.filter(Column("folderKey") == key).deleteAll(db)
                 _ = try FolderRecord.deleteOne(db, key: key)
             }
         }
@@ -351,8 +396,66 @@ final class LibraryDatabase {
         }
     }
 
+    // MARK: - Hidden songs
+
+    private struct HiddenSongRecord: Codable, FetchableRecord, PersistableRecord {
+        static let databaseTableName = "hiddenSong"
+        var id: String
+        var folderKey: String?
+        var title: String
+        var artist: String
+        var songJSON: String
+        var hiddenAt: Date = Date()
+    }
+
+    /// Takes these songs out of the library but remembers them (see `HiddenSong`).
+    func hideSongs(_ songs: [Song]) {
+        guard !songs.isEmpty else { return }
+        writeQueue.async { [self] in
+            let encoder = JSONEncoder()
+            let hidden: [HiddenSongRecord] = songs.compactMap { song in
+                guard let json = try? encoder.encode(song), let text = String(data: json, encoding: .utf8) else { return nil }
+                let folderKey = song.cloud?.folderKey ?? record(for: song).folderID
+                return HiddenSongRecord(id: song.id, folderKey: folderKey, title: song.title,
+                                        artist: song.artist, songJSON: text)
+            }
+            write("hideSongs(\(songs.count))") { db in
+                _ = try SongRecord.deleteAll(db, keys: songs.map(\.id))
+                for h in hidden { try h.save(db) }
+            }
+        }
+    }
+
+    /// Hidden songs, most recently hidden first. Blocking; call off the main thread.
+    func fetchHiddenSongs() -> [HiddenSong] {
+        let decoder = JSONDecoder()
+        return readAfterWrites("fetchHiddenSongs") { db in
+            try HiddenSongRecord.order(Column("hiddenAt").desc).fetchAll(db).compactMap { r in
+                guard let song = try? decoder.decode(Song.self, from: Data(r.songJSON.utf8)) else { return nil }
+                return HiddenSong(song: song, folderKey: r.folderKey, hiddenAt: r.hiddenAt)
+            }
+        }
+    }
+
+    /// Forgets hidden songs (restored, or their folder was removed).
+    func unhideSongs(ids: [String]) {
+        guard !ids.isEmpty else { return }
+        writeQueue.async { [self] in
+            write("unhideSongs") { db in _ = try HiddenSongRecord.deleteAll(db, keys: ids) }
+        }
+    }
+
+    func deleteHiddenSongs(folderKey: String) {
+        writeQueue.async { [self] in
+            write("deleteHiddenSongs") { db in
+                _ = try HiddenSongRecord.filter(Column("folderKey") == folderKey).deleteAll(db)
+            }
+        }
+    }
+
     /// Splits a song's URL into (folder, path inside folder) using the folders we know about.
     private func record(for song: Song) -> SongRecord {
+        if song.cloud != nil { return SongRecord(song: song, folderID: nil, relativePath: nil) }
         let path = BookmarkStore.normalizePath(song.url.path)
         let match = folderLocations
             .map { (key: $0.key, base: BookmarkStore.normalizePath($0.value.path)) }

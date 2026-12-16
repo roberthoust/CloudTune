@@ -6,6 +6,7 @@
 //
 
 import AVFoundation
+import AudioStreaming
 
 final class AudioEngine {
     static let shared = AudioEngine()
@@ -127,6 +128,7 @@ final class AudioEngine {
         rateRampTimer?.invalidate()
         rateRampTimer = nil
         timePitch.rate = clamped
+        syncStreamEffects()
         print("🎚️ timePitch.rate (immediate)=\(timePitch.rate)")
     }
 
@@ -143,6 +145,7 @@ final class AudioEngine {
         pitchRampTimer?.invalidate()
         pitchRampTimer = nil
         timePitch.pitch = clamped
+        syncStreamEffects()
         print("🎚️ timePitch.pitch (immediate)=\(timePitch.pitch)")
     }
 
@@ -162,6 +165,7 @@ final class AudioEngine {
             self.currentScopeStopper?()
             self.currentScopeStopper = nil
 
+            self.stopStreaming()
             self.activePlaybackID = id
             self.playbackCompletion = completion
 
@@ -214,6 +218,11 @@ final class AudioEngine {
     }
 
     func seek(to seconds: TimeInterval, completion: (() -> Void)? = nil) {
+        if isStreaming {
+            streamer.seek(to: max(0, seconds))
+            if let completion { DispatchQueue.main.async { completion() } }
+            return
+        }
         whenReady { [weak self] in
             guard let self, let file = self.currentFile else { return }
 
@@ -261,9 +270,12 @@ final class AudioEngine {
         }
     }
 
-    func pause()  { player.pause() }
+    func pause() {
+        if isStreaming { streamer.pause() } else { player.pause() }
+    }
 
     func resume() {
+        if isStreaming { streamer.resume(); return }
         guard currentFile != nil else { player.play(); return }
 
         if !engine.isRunning {
@@ -279,6 +291,7 @@ final class AudioEngine {
     }
 
     func stop() {
+        stopStreaming()
         player.stop()
         player.reset()
         print("⏹️ AudioEngine.stop()")
@@ -296,6 +309,121 @@ final class AudioEngine {
         // Release scope now that the file is no longer used
         currentScopeStopper?()
         currentScopeStopper = nil
+    }
+
+    // MARK: - Streaming (Dropbox songs not on the device yet)
+    //
+    // Cloud songs play while they download, through the AudioStreaming player. It has its own
+    // audio engine, so it gets its own EQ and time/pitch units; they copy the settings of the
+    // main ones (`eq`, `timePitch`) so the equalizer and speed & pitch work the same.
+
+    private(set) var isStreaming = false
+    /// Called on the main thread when a stream fails (the caller can fall back to downloading).
+    var onStreamError: ((Error) -> Void)?
+    /// Called on the main thread when a stream starts waiting for data (true) or starts making
+    /// sound (false): at the start, after a seek into a part not downloaded yet, on weak signal.
+    var onStreamLoadingChange: ((Bool) -> Void)?
+
+    private let streamEQ = AVAudioUnitEQ(numberOfBands: 5)
+    private let streamTimePitch = AVAudioUnitTimePitch()
+    private var streamSyncTimer: Timer?
+    private lazy var streamEvents = StreamEvents(engine: self)
+    private lazy var streamer: AudioStreaming.AudioPlayer = {
+        // Start after half a second of audio (default 1 s): a quicker start, still a safe cushion.
+        let config = AudioPlayerConfiguration(secondsRequiredToStartPlaying: 0.5)
+        let p = AudioStreaming.AudioPlayer(configuration: config)
+        p.attach(nodes: [streamEQ, streamTimePitch])   // its graph: player → EQ → time/pitch → output
+        p.delegate = streamEvents
+        return p
+    }()
+
+    /// Plays a song from a remote URL while it downloads. `completion` runs when it ends.
+    func playStream(url: URL, id: UUID = UUID(), completion: (() -> Void)? = nil) {
+        whenReady { [weak self] in
+            guard let self else { return }
+            // Release the local file (and its folder access) before switching.
+            self.player.stop()
+            self.player.reset()
+            self.currentFile = nil
+            self.segmentID = UUID()
+            self.currentScopeStopper?()
+            self.currentScopeStopper = nil
+
+            self.activePlaybackID = id
+            self.playbackCompletion = completion
+            self.lastKnownSeconds = 0
+            self.pendingResumeSeconds = nil
+            self.isStreaming = true
+            self.syncStreamEffects(configureBands: true)
+            self.startStreamSync()
+            print("📡 AudioEngine.playStream")
+            self.streamer.play(url: url)
+        }
+    }
+
+    /// Length of the streaming song in seconds (0 until known).
+    var streamDuration: Double { isStreaming ? streamer.duration : 0 }
+
+    private func stopStreaming() {
+        guard isStreaming else { return }
+        isStreaming = false
+        streamSyncTimer?.invalidate()
+        streamSyncTimer = nil
+        streamer.stop()
+    }
+
+    /// Copies the EQ and speed/pitch settings to the streaming player's units.
+    private func syncStreamEffects(configureBands: Bool = false) {
+        guard isStreaming else { return }
+        if configureBands {
+            for (src, dst) in zip(eq.bands, streamEQ.bands) {
+                dst.filterType = src.filterType
+                dst.frequency = src.frequency
+                dst.bandwidth = src.bandwidth
+            }
+        }
+        for (src, dst) in zip(eq.bands, streamEQ.bands) {
+            if dst.gain != src.gain { dst.gain = src.gain }
+            if dst.bypass != src.bypass { dst.bypass = src.bypass }
+        }
+        if streamEQ.globalGain != eq.globalGain { streamEQ.globalGain = eq.globalGain }
+        if streamEQ.bypass != eq.bypass { streamEQ.bypass = eq.bypass }
+        if streamTimePitch.rate != timePitch.rate { streamTimePitch.rate = timePitch.rate }
+        if streamTimePitch.pitch != timePitch.pitch { streamTimePitch.pitch = timePitch.pitch }
+    }
+
+    /// The EQ screen and the speed/pitch ramps write to the main units; follow them ~30× a second.
+    private func startStreamSync() {
+        streamSyncTimer?.invalidate()
+        let t = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in self?.syncStreamEffects() }
+        RunLoop.main.add(t, forMode: .common)
+        streamSyncTimer = t
+    }
+
+    fileprivate func streamStateChanged(_ state: AudioPlayerState) {
+        guard isStreaming else { return }
+        switch state {
+        case .playing: onStreamLoadingChange?(false)
+        case .bufferring: onStreamLoadingChange?(true)
+        default: break
+        }
+    }
+
+    /// Sets up the streaming player ahead of time (its audio engine), so the first stream starts sooner.
+    func prepareStreaming() {
+        whenReady { [weak self] in _ = self?.streamer }
+    }
+
+    fileprivate func streamFinished(reason: AudioPlayerStopReason) {
+        guard isStreaming, reason == .eof else { return }
+        playbackCompletion?()
+    }
+
+    fileprivate func streamFailed(_ error: Error) {
+        guard isStreaming else { return }
+        print("❌ Stream failed: \(error)")
+        stopStreaming()
+        onStreamError?(error)
     }
 
     // MARK: - Smooth ramp helpers
@@ -377,6 +505,11 @@ final class AudioEngine {
     /// The player's clock counts source frames, so this stays correct at any playback rate.
     /// Returns the last known position while paused; nil when nothing is loaded. Call on main.
     func currentPlaybackSeconds() -> TimeInterval? {
+        if isStreaming {
+            let p = streamer.progress
+            if p > 0 { lastKnownSeconds = p }
+            return lastKnownSeconds
+        }
         guard let file = currentFile else { return nil }
         let sr = file.processingFormat.sampleRate
         guard sr > 0 else { return nil }
@@ -512,6 +645,21 @@ final class AudioEngine {
                   let type = AVAudioSession.InterruptionType(rawValue: typeVal) else { return }
 
             switch type {
+            case .began where self.isStreaming:
+                self.wasPlayingBeforeInterruption = self.streamer.state == .playing
+                self.streamer.pause()
+                if self.wasPlayingBeforeInterruption { self.onSystemPlaybackChange?(false) }
+
+            case .ended where self.isStreaming:
+                let optsVal = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+                if AVAudioSession.InterruptionOptions(rawValue: optsVal).contains(.shouldResume),
+                   self.wasPlayingBeforeInterruption {
+                    try? AVAudioSession.sharedInstance().setActive(true)
+                    self.streamer.resume()
+                    self.onSystemPlaybackChange?(true)
+                }
+                self.wasPlayingBeforeInterruption = false
+
             case .began:
                 self.wasPlayingBeforeInterruption = self.player.isPlaying
                 self.resumeSecondsBeforeInterruption = self.currentPlaybackSeconds() ?? 0
@@ -550,6 +698,16 @@ final class AudioEngine {
             let reasonRaw = n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
             let reason = reasonRaw.flatMap { AVAudioSession.RouteChangeReason(rawValue: $0) }
 
+            // Streaming: the streaming player follows route changes itself; only pause
+            // when headphones are unplugged (standard iOS behavior).
+            if self.isStreaming {
+                if reason == .oldDeviceUnavailable, self.streamer.state == .playing {
+                    self.streamer.pause()
+                    self.onSystemPlaybackChange?(false)
+                }
+                return
+            }
+
             let wasPlaying = self.player.isPlaying
             let resumeAt = self.currentPlaybackSeconds()
 
@@ -584,4 +742,31 @@ final class AudioEngine {
         currentScopeStopper = nil
         print("🧹 AudioEngine deinit — released any active scope")
     }
+}
+
+/// Receives the streaming player's events and hands them to the engine on the main thread.
+private final class StreamEvents: AudioPlayerDelegate {
+    weak var engine: AudioEngine?
+    init(engine: AudioEngine) { self.engine = engine }
+
+    func audioPlayerDidStartPlaying(player _: AudioPlayer, with _: AudioEntryId) {}
+    func audioPlayerDidFinishBuffering(player _: AudioPlayer, with _: AudioEntryId) {}
+    func audioPlayerStateChanged(player _: AudioPlayer, with newState: AudioPlayerState, previous _: AudioPlayerState) {
+        guard newState == .error else {
+            DispatchQueue.main.async { [weak self] in self?.engine?.streamStateChanged(newState) }
+            return
+        }
+        let error = NSError(domain: "CloudTune.Stream", code: 1,
+                            userInfo: [NSLocalizedDescriptionKey: "The stream stopped with an error."])
+        DispatchQueue.main.async { [weak self] in self?.engine?.streamFailed(error) }
+    }
+    func audioPlayerDidFinishPlaying(player _: AudioPlayer, entryId _: AudioEntryId,
+                                     stopReason: AudioPlayerStopReason, progress _: Double, duration _: Double) {
+        DispatchQueue.main.async { [weak self] in self?.engine?.streamFinished(reason: stopReason) }
+    }
+    func audioPlayerUnexpectedError(player _: AudioPlayer, error: AudioPlayerError) {
+        DispatchQueue.main.async { [weak self] in self?.engine?.streamFailed(error) }
+    }
+    func audioPlayerDidCancel(player _: AudioPlayer, queuedItems _: [AudioEntryId]) {}
+    func audioPlayerDidReadMetadata(player _: AudioPlayer, metadata _: [String: String]) {}
 }

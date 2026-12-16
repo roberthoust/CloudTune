@@ -7,6 +7,9 @@ struct SettingsView: View {
     @State private var showFolderPicker = false
     @State private var showPaywall = false
     @State private var showEmailCopied = false
+    @State private var showDropbox = false
+    @State private var confirmDisconnect = false
+    @ObservedObject private var dropbox = DropboxAccount.shared
     @Environment(\.openURL) private var openURL
     @State private var showSongPicker = false
     @AppStorage("selectedColorScheme") private var selectedColorScheme: String = "system"
@@ -16,6 +19,7 @@ struct SettingsView: View {
             List {
                 proSection
                 importedFoldersSection
+                dropboxSection
                 libraryMaintenanceSection
                 appearanceSection
                 aboutSection
@@ -36,23 +40,13 @@ struct SettingsView: View {
                 Text(pro.message ?? "")
             }
             .folderImporter(isPresented: $showFolderPicker)
-            .fileImporter(
-                isPresented: $showSongPicker,
-                allowedContentTypes: [.audio],   // MP3, FLAC, M4A, WAV, AIFF, …
-                allowsMultipleSelection: true
-            ) { result in
-                switch result {
-                case .success(let urls):
-                    // Only the picked songs, played from where they are (nothing is copied).
-                    Task {
-                        importState.isImporting = true
-                        await libraryVM.importFiles(urls)
-                        importState.isImporting = false
-                    }
-                case .failure(let error):
-                    print("❌ Failed to import song: \(error)")
-                }
+            .sheet(isPresented: $showDropbox) { DropboxSheet() }
+            .confirmationDialog("Disconnect Dropbox?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
+                Button("Disconnect", role: .destructive) { Task { await dropbox.disconnect() } }
+            } message: {
+                Text("Dropbox songs stay in your library and downloaded ones keep playing. Others can't download until you connect again.")
             }
+            .songImporter(isPresented: $showSongPicker)
         }
         .preferredColorScheme(colorScheme(for: selectedColorScheme))
         .overlay {
@@ -144,14 +138,45 @@ struct SettingsView: View {
             }
             .tint(Color("appAccent"))
 
-            NavigationLink(destination: ImportManagerView()) {
-                Label("Manage Imports", systemImage: "folder")
+            NavigationLink(destination: SourcesView()) {
+                Label("Sources", systemImage: "folder.badge.gearshape")
                     .fontWeight(.medium)
                     .padding(.vertical, 6)
                     .foregroundStyle(.tint)
                     .symbolRenderingMode(.monochrome)
             }
             .tint(Color("appAccent"))
+        }
+        .headerProminence(.increased)
+    }
+
+    private var dropboxSection: some View {
+        Section(header: sectionHeader("Dropbox")) {
+            Button {
+                if pro.isPro { showDropbox = true } else { showPaywall = true }
+            } label: {
+                Label {
+                    Text(dropbox.isConnected ? "Add a Dropbox Folder" : "Connect Dropbox")
+                } icon: {
+                    Image(systemName: pro.isPro ? "icloud.and.arrow.down" : "lock.fill")
+                }
+                .fontWeight(.medium)
+                .padding(.vertical, 6)
+                .foregroundStyle(.tint)
+                .symbolRenderingMode(.monochrome)
+            }
+            .accessibilityHint(pro.isPro ? "" : "Requires CloudTune Pro")
+
+            if dropbox.isConnected {
+                Button(role: .destructive) {
+                    confirmDisconnect = true
+                } label: {
+                    Label("Disconnect Dropbox", systemImage: "xmark.icloud")
+                        .fontWeight(.medium)
+                        .padding(.vertical, 6)
+                        .symbolRenderingMode(.monochrome)
+                }
+            }
         }
         .headerProminence(.increased)
     }
@@ -339,80 +364,3 @@ struct SettingsView: View {
     }
 }
 
-struct ImportManagerView: View {
-    @EnvironmentObject var libraryVM: LibraryViewModel
-    @State private var folderToDelete: URL?
-    @State private var showDeleteConfirmation = false
-
-    var body: some View {
-        NavigationStack {
-            List {
-                if !libraryVM.importedFiles.isEmpty {
-                    Section(header: Text("Imported Songs").font(.headline).foregroundColor(Color("appAccent")),
-                            footer: Text("Removing a song only removes it from CloudTune. The file stays where it is.")) {
-                        ForEach(libraryVM.importedFiles, id: \.self) { file in
-                            Text(file.deletingPathExtension().lastPathComponent)
-                                .lineLimit(1)
-                        }
-                        .onDelete { offsets in
-                            for url in offsets.map({ libraryVM.importedFiles[$0] }) {
-                                libraryVM.removeImportedFile(url)
-                            }
-                        }
-                    }
-                }
-
-                Section(header: Text("Imported Folders").font(.headline).foregroundColor(Color("appAccent"))) {
-                    if libraryVM.savedFolders.isEmpty {
-                        Text("No folders imported.")
-                            .foregroundColor(.gray)
-                            .padding()
-                    } else {
-                        ForEach(libraryVM.savedFolders, id: \.self) { folder in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(folder.lastPathComponent)
-                                        .font(.body)
-                                        .foregroundColor(.primary)
-                                    Text(folder.path)
-                                        .font(.caption2)
-                                        .foregroundColor(.secondary)
-                                        .lineLimit(1)
-                                }
-                                Spacer()
-                                Button {
-                                    folderToDelete = folder
-                                    showDeleteConfirmation = true
-                                } label: {
-                                    Label("Delete", systemImage: "trash")
-                                        .labelStyle(IconOnlyLabelStyle())
-                                        .padding(8)
-                                        .background(Color.red.opacity(0.15))
-                                        .clipShape(Circle())
-                                        .foregroundStyle(.tint)
-                                        .symbolRenderingMode(.monochrome)
-                                }
-                                .tint(.red)
-                                .buttonStyle(BorderlessButtonStyle())
-                            }
-                            .padding(.vertical, 6)
-                        }
-                    }
-                }
-            }
-            .listStyle(.insetGrouped)
-            .navigationTitle("Manage Imports")
-            .confirmationDialog("Are you sure you want to remove this folder?", isPresented: $showDeleteConfirmation, titleVisibility: .visible) {
-                Button("Delete", role: .destructive) {
-                    if let folder = folderToDelete {
-                        libraryVM.removeFolder(folder)
-                        folderToDelete = nil
-                    }
-                }
-                Button("Cancel", role: .cancel) {
-                    folderToDelete = nil
-                }
-            }
-        }
-    }
-}

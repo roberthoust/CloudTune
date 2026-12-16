@@ -61,6 +61,12 @@ struct RootView: View {
         .sheet(item: $paywallReason) { reason in
             PaywallView(reason: reason)
         }
+        .alert("Couldn't play song", isPresented: Binding(get: { playbackVM.playbackError != nil },
+                                                          set: { if !$0 { playbackVM.playbackError = nil } })) {
+            Button("OK") {}
+        } message: {
+            Text(playbackVM.playbackError ?? "")
+        }
     }
 
     private func enforceSpeedPitchAccess() {

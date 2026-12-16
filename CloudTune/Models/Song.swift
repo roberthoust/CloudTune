@@ -25,6 +25,8 @@ struct Song: Identifiable, Codable, Equatable {
     var discNumber: Int
     var externalURL: String
     var tags: [String]
+    /// Set for songs from a cloud service; `url` then points at the downloaded copy.
+    var cloud: CloudFile?
 
     enum CodingKeys: String, CodingKey {
         case id, title, artist, album, duration, url
@@ -32,7 +34,7 @@ struct Song: Identifiable, Codable, Equatable {
         case artwork // legacy: raw image bytes from older Library.json files (read-only)
         case genre, year, trackNumber, discNumber
         case musicBrainzReleaseID
-        case externalURL, tags
+        case externalURL, tags, cloud
     }
 
     init(
@@ -50,7 +52,8 @@ struct Song: Identifiable, Codable, Equatable {
         trackNumber: Int = 0,
         discNumber: Int = 0,
         externalURL: String = "",
-        tags: [String] = []
+        tags: [String] = [],
+        cloud: CloudFile? = nil
     ) {
         self.id = id
         self.title = title
@@ -66,6 +69,7 @@ struct Song: Identifiable, Codable, Equatable {
         self.discNumber = discNumber
         self.externalURL = externalURL
         self.tags = tags
+        self.cloud = cloud
     }
 
     init(from decoder: Decoder) throws {
@@ -93,6 +97,7 @@ struct Song: Identifiable, Codable, Equatable {
         self.discNumber = try container.decodeIfPresent(Int.self, forKey: .discNumber) ?? 0
         self.externalURL = try container.decodeIfPresent(String.self, forKey: .externalURL) ?? ""
         self.tags = try container.decodeIfPresent([String].self, forKey: .tags) ?? []
+        self.cloud = try container.decodeIfPresent(CloudFile.self, forKey: .cloud)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -111,6 +116,7 @@ struct Song: Identifiable, Codable, Equatable {
         try container.encode(discNumber, forKey: .discNumber)
         try container.encode(externalURL, forKey: .externalURL)
         try container.encode(tags, forKey: .tags)
+        try container.encodeIfPresent(cloud, forKey: .cloud)
     }
 
     var displayArtist: String {

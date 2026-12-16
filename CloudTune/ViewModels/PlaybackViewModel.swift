@@ -4,6 +4,7 @@
 //
 
 import Foundation
+import SwiftUI
 import AVFoundation
 import Combine
 import MediaPlayer
@@ -18,6 +19,10 @@ class PlaybackViewModel: NSObject, ObservableObject {
     private let audio = AudioEngine.shared
     
     @Published var currentSong: Song?
+    /// The cloud song being downloaded before it can play (nil when nothing is).
+    @Published var downloadingSongID: String?
+    /// A message to show when playback couldn't start (e.g. a download failed).
+    @Published var playbackError: String?
     @Published var isPlaying: Bool = false
     @Published var showPlayer: Bool = false
     @Published var currentTime: Double = 0
@@ -296,7 +301,6 @@ class PlaybackViewModel: NSObject, ObservableObject {
         duration = currentSong?.duration ?? 0
         currentTime = 0
         isPlaying = true
-        playbackStartTime = Date().timeIntervalSince1970
         lastSeekAt = 0
 
         // Apply current speed/pitch settings for this playback session.
@@ -310,21 +314,87 @@ class PlaybackViewModel: NSObject, ObservableObject {
 
         audio.setPitchCents(pitchCents)
 
-        startTimer()
         if let s = currentSong { updateNowPlayingInfo(for: s) }
-        
+
         playToken = UUID()
         let tokenForThisPlay = playToken
-        
-        audio.play(url: currentSong!.url, id: tokenForThisPlay) { [weak self] in
-            guard let self = self else { return }
-            guard tokenForThisPlay == self.playToken else { return }
-            
-            let now = Date().timeIntervalSince1970
-            if now - self.lastSeekAt < self.seekIgnoreWindow { return }
-            guard self.isPlaying else { return }
-            
-            self.handlePlaybackCompletion()
+
+        // Starts the engine (and the progress timer) once the file is on the device.
+        let startEngine = { [weak self] in
+            guard let self, tokenForThisPlay == self.playToken, let song = self.currentSong else { return }
+            self.playbackStartTime = Date().timeIntervalSince1970
+            self.startTimer()
+            self.audio.play(url: song.url, id: tokenForThisPlay) { [weak self] in
+                guard let self = self else { return }
+                guard tokenForThisPlay == self.playToken else { return }
+
+                let now = Date().timeIntervalSince1970
+                if now - self.lastSeekAt < self.seekIgnoreWindow { return }
+                guard self.isPlaying else { return }
+
+                self.handlePlaybackCompletion()
+            }
+            self.prefetchNextCloudSong()
+        }
+
+        // Download first, then play (used when streaming isn't possible).
+        let downloadThenPlay = { [weak self] (song: Song) in
+            guard let self else { return }
+            self.downloadingSongID = song.id
+            Task { @MainActor [weak self] in
+                do {
+                    try await CloudDownloads.shared.ensureDownloaded(song)
+                    guard let self, tokenForThisPlay == self.playToken else { return }
+                    self.downloadingSongID = nil
+                    startEngine()
+                } catch {
+                    guard let self, tokenForThisPlay == self.playToken else { return }
+                    print("❌ Cloud download failed for \(song.title): \(error)")
+                    self.downloadingSongID = nil
+                    self.isPlaying = false
+                    self.playbackError = "Couldn't download “\(song.title)” from Dropbox. Check your internet connection and try again."
+                }
+            }
+        }
+
+        if let song = currentSong, let cloud = song.cloud, !cloud.isDownloaded, !CloudDownloads.canStream(song) {
+            downloadThenPlay(song)
+        } else if let song = currentSong, let cloud = song.cloud, !cloud.isDownloaded {
+            // Cloud song not on the device yet: stream it (it plays while it downloads).
+            downloadingSongID = song.id
+            audio.onStreamLoadingChange = { [weak self] loading in
+                guard let self, tokenForThisPlay == self.playToken else { return }
+                withAnimation(.easeOut(duration: 0.2)) { self.downloadingSongID = loading ? song.id : nil }
+            }
+            audio.onStreamError = { [weak self] _ in
+                guard let self, tokenForThisPlay == self.playToken else { return }
+                print("↩️ Streaming failed, downloading instead: \(song.title)")
+                downloadThenPlay(song)
+            }
+            Task { @MainActor [weak self] in
+                do {
+                    let url = try await CloudDownloads.shared.streamURL(for: song)
+                    guard let self, tokenForThisPlay == self.playToken else { return }
+                    // Stays "loading" until the stream makes sound (onStreamLoadingChange).
+                    self.playbackStartTime = Date().timeIntervalSince1970
+                    self.startTimer()
+                    self.audio.playStream(url: url, id: tokenForThisPlay) { [weak self] in
+                        guard let self, tokenForThisPlay == self.playToken else { return }
+                        if Date().timeIntervalSince1970 - self.lastSeekAt < self.seekIgnoreWindow { return }
+                        guard self.isPlaying else { return }
+                        self.handlePlaybackCompletion()
+                    }
+                    self.prefetchNextCloudSong()
+                    // Links for the rest of the queue, so skipping ahead starts quickly too.
+                    CloudDownloads.shared.prepareStreams(for: Array(self.songQueue.dropFirst(self.currentIndex + 1)))
+                } catch {
+                    guard let self, tokenForThisPlay == self.playToken else { return }
+                    print("⚠️ No stream link for \(song.title): \(error)")
+                    downloadThenPlay(song)
+                }
+            }
+        } else {
+            startEngine()
         }
         
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
@@ -332,7 +402,22 @@ class PlaybackViewModel: NSObject, ObservableObject {
         }
     }
     
+    /// Downloads the next cloud song in the queue ahead of time, so it starts instantly
+    /// (and works offline). Others stream when played.
+    private func prefetchNextCloudSong() {
+        let queue = songQueue
+        let upcoming = queue.dropFirst(currentIndex + 1).prefix(1)
+            .filter { $0.cloud.map { !$0.isDownloaded } ?? false }
+        guard !upcoming.isEmpty else { return }
+        Task {
+            for song in upcoming { try? await CloudDownloads.shared.ensureDownloaded(song) }
+        }
+    }
+
     func togglePlayPause() {
+        // While a cloud song downloads there's nothing loaded to pause yet; it plays when ready.
+        // (A stream that's loading can be paused.)
+        guard downloadingSongID == nil || audio.isStreaming else { return }
         if isPlaying {
             audio.pause()
             isPlaying = false
@@ -540,6 +625,11 @@ class PlaybackViewModel: NSObject, ObservableObject {
                 guard let self = self else { return }
                 // Prefer the engine's clock: it tracks the real file position at any playback
                 // rate and freezes while paused. Wall clock is only a fallback before audio starts.
+                // A streamed song whose length wasn't in its tags: take it from the stream.
+                if self.duration <= 0, self.audio.streamDuration > 0 {
+                    self.duration = self.audio.streamDuration
+                    if let song = self.currentSong { self.updateNowPlayingInfo(for: song) }
+                }
                 let elapsed = self.audio.currentPlaybackSeconds()
                     ?? (Date().timeIntervalSince1970 - self.playbackStartTime)
                 let clamped = max(0, min(elapsed, self.duration))

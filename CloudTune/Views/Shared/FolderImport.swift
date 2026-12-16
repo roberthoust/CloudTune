@@ -44,3 +44,38 @@ extension View {
         modifier(FolderImportModifier(isPresented: isPresented))
     }
 }
+
+// MARK: - Importing single songs
+
+private struct SongImportModifier: ViewModifier {
+    @Binding var isPresented: Bool
+
+    @EnvironmentObject private var libraryVM: LibraryViewModel
+    @EnvironmentObject private var importState: ImportState
+
+    func body(content: Content) -> some View {
+        content
+            .fileImporter(isPresented: $isPresented,
+                          allowedContentTypes: [.audio],   // MP3, FLAC, M4A, WAV, AIFF, …
+                          allowsMultipleSelection: true) { result in
+                switch result {
+                case .success(let urls):
+                    // Only the picked songs, played from where they are (nothing is copied).
+                    Task {
+                        importState.isImporting = true
+                        await libraryVM.importFiles(urls)
+                        importState.isImporting = false
+                    }
+                case .failure(let error):
+                    print("❌ Failed to import song: \(error)")
+                }
+            }
+    }
+}
+
+extension View {
+    /// Shows the file picker for songs while `isPresented` is true and imports the songs that are picked.
+    func songImporter(isPresented: Binding<Bool>) -> some View {
+        modifier(SongImportModifier(isPresented: isPresented))
+    }
+}

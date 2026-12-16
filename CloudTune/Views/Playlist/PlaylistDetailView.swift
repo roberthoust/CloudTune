@@ -210,7 +210,7 @@ private struct InlinePlaylistSongRow: View {
                     .font(.subheadline)
                     .foregroundColor(.primary)
                     .lineLimit(2)
-                Text(metadata.artist.isEmpty ? "Unknown Artist" : metadata.artist)
+                Text(metadata.artist.isEmpty ? (song.cloud != nil ? "Dropbox" : "Unknown Artist") : metadata.artist)
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .lineLimit(1)
@@ -218,13 +218,9 @@ private struct InlinePlaylistSongRow: View {
 
             Spacer()
 
-            if isPlaying {
-                Image(systemName: "waveform.circle.fill")
-                    .accessibilityLabel("Now playing")
-                    .foregroundColor(Color("appAccent"))
-                    .imageScale(.large)
-                    .transition(.opacity)
-            }
+            CloudBadge(song: song)
+
+            NowPlayingMark(song: song)
         }
         .padding(.vertical, 10)
         .padding(.horizontal, 14)

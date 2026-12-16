@@ -17,11 +17,27 @@ private enum FolderSongSort: String, CaseIterable, Identifiable {
 }
 
 struct FolderDetailView: View {
-    let folder: URL
+    let title: String
     let songs: [Song]
+
+    init(title: String, songs: [Song]) {
+        self.title = title
+        self.songs = songs
+    }
+
+    init(folder: URL, songs: [Song]) {
+        self.init(title: folder.lastPathComponent, songs: songs)
+    }
 
     @EnvironmentObject var libraryVM: LibraryViewModel
     @EnvironmentObject var playbackVM: PlaybackViewModel
+
+    /// The songs as they are in the library now: removed songs drop out, and changed
+    /// tags or covers show right away.
+    private var liveSongs: [Song] {
+        let ids = Set(songs.map(\.id))
+        return libraryVM.songs.filter { ids.contains($0.id) }
+    }
 
     @State private var selectedSort: FolderSongSort = .recent
     @State private var isPresentingPlayer = false
@@ -59,7 +75,10 @@ struct FolderDetailView: View {
     }
 
     // First artwork in the folder (nice touch for header)
-    private var headerArtworkData: Data? { songs.first?.artwork }
+    private var headerArtworkData: Data? { liveSongs.first?.artwork }
+
+    /// Dropbox songs here can start without first asking Dropbox for a link.
+    private func prepareStreams() { CloudDownloads.shared.prepareStreams(for: sorted(liveSongs)) }
 
     var body: some View {
         VStack(spacing: 16) {
@@ -68,10 +87,10 @@ struct FolderDetailView: View {
                 FolderHeaderArt(artworkData: headerArtworkData, side: 64)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(folder.lastPathComponent)
+                    Text(title)
                         .font(.title2.bold())
                         .lineLimit(2)
-                    Text("\(songs.count) item\(songs.count == 1 ? "" : "s")")
+                    Text("\(liveSongs.count) item\(liveSongs.count == 1 ? "" : "s")")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
@@ -99,7 +118,7 @@ struct FolderDetailView: View {
             // Quick actions
             HStack(spacing: 12) {
                 Button {
-                    let list = sorted(songs)
+                    let list = sorted(liveSongs)
                     guard let first = list.first else { return }
                     playbackVM.play(song: first, in: list)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { isPresentingPlayer = true }
@@ -112,7 +131,7 @@ struct FolderDetailView: View {
                 }
 
                 Button {
-                    let list = sorted(songs).shuffled()
+                    let list = sorted(liveSongs).shuffled()
                     guard let first = list.first else { return }
                     playbackVM.play(song: first, in: list)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { isPresentingPlayer = true }
@@ -131,12 +150,12 @@ struct FolderDetailView: View {
             // List of songs
             ScrollView {
                 LazyVStack(spacing: 14) {
-                    ForEach(sorted(songs)) { song in
+                    ForEach(sorted(liveSongs)) { song in
                         FolderSongRow(song: song)
                             .environmentObject(libraryVM)
                             .environmentObject(playbackVM)
                             .onTapGesture {
-                                let list = sorted(songs)
+                                let list = sorted(liveSongs)
                                 if playbackVM.currentSong?.id == song.id {
                                     isPresentingPlayer = true
                                 } else {
@@ -157,7 +176,8 @@ struct FolderDetailView: View {
 
             Spacer(minLength: 0)
         }
-        .navigationTitle(folder.lastPathComponent)
+        .navigationTitle(title)
+        .task { prepareStreams() }
         .navigationBarTitleDisplayMode(.inline)
         .tint(Color("appAccent"))
         .fullScreenCover(isPresented: $isPresentingPlayer) {
@@ -235,7 +255,7 @@ private struct FolderSongRow: View {
                     .font(.subheadline)
                     .foregroundColor(.primary)
                     .lineLimit(2)
-                Text(metadata.artist.isEmpty ? "Unknown Artist" : metadata.artist)
+                Text(metadata.artist.isEmpty ? (song.cloud != nil ? "Dropbox" : "Unknown Artist") : metadata.artist)
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .lineLimit(1)
@@ -243,13 +263,9 @@ private struct FolderSongRow: View {
 
             Spacer()
 
-            if isPlaying {
-                Image(systemName: "waveform.circle.fill")
-                    .accessibilityLabel("Now playing")
-                    .foregroundColor(Color("appAccent"))
-                    .imageScale(.large)
-                    .transition(.opacity)
-            }
+            CloudBadge(song: song)
+
+            NowPlayingMark(song: song)
         }
         .padding(.vertical, 10)
         .padding(.horizontal, 14)
@@ -259,6 +275,8 @@ private struct FolderSongRow: View {
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color("appAccent").opacity(0.2), lineWidth: 1))
                 .shadow(color: Color("appAccent").opacity(0.25), radius: 4, x: 0, y: 2)
         )
+        .contentShape(RoundedRectangle(cornerRadius: 12))
+        .contextMenu { SongMenuItems(song: song) }
     }
 }
 

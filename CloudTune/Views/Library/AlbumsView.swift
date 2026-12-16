@@ -25,6 +25,13 @@ struct AlbumsView: View {
     @EnvironmentObject var libraryVM: LibraryViewModel
     @State private var isGridView = true
     @State private var groupedAlbums: [(album: String, songs: [Song])] = []
+    @State private var albumToRemove: AlbumToRemove?
+
+    private struct AlbumToRemove: Identifiable {
+        let album: String
+        let songs: [Song]
+        var id: String { album }
+    }
 
     let columns = [
         GridItem(.flexible(), spacing: 20),
@@ -73,6 +80,16 @@ struct AlbumsView: View {
         }
         .navigationTitle("Albums")
         .tint(Color("appAccent"))
+        .confirmationDialog("Remove “\(albumToRemove?.album ?? "")”?",
+                            isPresented: Binding(get: { albumToRemove != nil }, set: { if !$0 { albumToRemove = nil } }),
+                            titleVisibility: .visible, presenting: albumToRemove) { album in
+            Button("Remove \(album.songs.count) Song\(album.songs.count == 1 ? "" : "s")", role: .destructive) {
+                libraryVM.removeFromLibrary(album.songs)
+                albumToRemove = nil
+            }
+        } message: { _ in
+            Text("Nothing is deleted from your iPhone or Dropbox. Add the folder again to bring the songs back.")
+        }
     }
 
     private var albumItems: some View {
@@ -125,6 +142,11 @@ struct AlbumsView: View {
                 }
             }
             .tint(Color("appAccent"))
+            .contextMenu {
+                SongGroupMenuItems(songs: albumGroup.songs) {
+                    albumToRemove = AlbumToRemove(album: albumGroup.album, songs: albumGroup.songs)
+                }
+            }
         }
     }
 

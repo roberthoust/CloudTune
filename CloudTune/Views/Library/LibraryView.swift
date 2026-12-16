@@ -4,9 +4,14 @@ struct LibraryView: View {
     @EnvironmentObject var libraryVM: LibraryViewModel
     @EnvironmentObject var importState: ImportState
     @EnvironmentObject var playbackVM: PlaybackViewModel
+    @EnvironmentObject var pro: ProStore
+    @State private var showDropbox = false
+    @State private var paywallReason: PaywallReason?
 
     @State private var showFolderPicker = false
     @State private var showFolderManager = false
+    @State private var showSongPicker = false
+    @State private var showSources = false
 
     /// First run (or everything removed): show how to get started instead of empty tiles.
     private var showWelcome: Bool {
@@ -66,13 +71,19 @@ struct LibraryView: View {
                 .toolbar {
                     ToolbarItem(placement: .navigationBarTrailing) {
                         Menu {
-                            Button("Import Album/Folder") {
+                            Button("Import Album/Folder", systemImage: "folder.badge.plus") {
                                 showFolderPicker = true
                             }
-                            Button("Import from Cloud") {
-                                // Future: Trigger cloud import or paywall
+                            Button("Import Songs", systemImage: "music.note") {
+                                showSongPicker = true
                             }
-                            .disabled(true)
+                            Button("Add from Dropbox", systemImage: "icloud.and.arrow.down") {
+                                if pro.isPro { showDropbox = true } else { paywallReason = .cloud }
+                            }
+                            Divider()
+                            Button("Manage Sources", systemImage: "folder.badge.gearshape") {
+                                showSources = true
+                            }
                         } label: {
                             Label("Add", systemImage: "plus")
                                 .labelStyle(IconOnlyLabelStyle())
@@ -83,6 +94,10 @@ struct LibraryView: View {
                     }
                 }
                 .folderImporter(isPresented: $showFolderPicker)
+                .songImporter(isPresented: $showSongPicker)
+                .navigationDestination(isPresented: $showSources) { SourcesView() }
+                .sheet(isPresented: $showDropbox) { DropboxSheet() }
+                .sheet(item: $paywallReason) { PaywallView(reason: $0) }
             }
             if importState.isImporting {
                 ZStack {

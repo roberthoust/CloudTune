@@ -50,12 +50,23 @@ struct MiniPlayerView: View {
                     Button {
                         playbackVM.togglePlayPause()
                     } label: {
+                        let loading = playbackVM.downloadingSongID != nil
                         Image(systemName: playbackVM.isPlaying ? "pause.fill" : "play.fill")
                             .font(.title3)
                             .scaleEffect(playbackVM.isPlaying ? 1.05 : 1.0)
+                            .opacity(loading ? 0.55 : 1)
                             .animation(.spring(response: 0.3, dampingFraction: 0.7), value: playbackVM.isPlaying)
+                            .overlay {
+                                if loading {
+                                    LoadingRing(lineWidth: 2.5)
+                                        .frame(width: 34, height: 34)
+                                        .transition(.opacity)
+                                }
+                            }
+                            .animation(.easeOut(duration: 0.2), value: loading)
                     }
-                    .accessibilityLabel(playbackVM.isPlaying ? "Pause" : "Play")
+                    .accessibilityLabel(playbackVM.downloadingSongID != nil ? "Loading from Dropbox"
+                                        : playbackVM.isPlaying ? "Pause" : "Play")
 
                     Button {
                         playbackVM.skipForward()
