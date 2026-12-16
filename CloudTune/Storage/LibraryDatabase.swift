@@ -146,6 +146,20 @@ final class LibraryDatabase {
             }
         }
 
+        // Songs the user removed from a folder they still have. Kept so a rescan doesn't bring
+        // them back, and so they can be restored (the whole song is saved as JSON).
+        migrator.registerMigration("v6-hidden-songs") { db in
+            try db.create(table: "hiddenSong") { t in
+                t.primaryKey("id", .text)
+                t.column("folderKey", .text)               // the folder it came from (nil: none)
+                t.column("title", .text).notNull()
+                t.column("artist", .text).notNull()
+                t.column("songJSON", .text).notNull()
+                t.column("hiddenAt", .datetime).notNull()
+            }
+            try db.create(index: "hiddenSong_folderKey", on: "hiddenSong", columns: ["folderKey"])
+        }
+
         return migrator
     }
 
@@ -297,6 +311,7 @@ final class LibraryDatabase {
             folderLocations.removeValue(forKey: key)
             write("deleteFolder") { db in
                 try SongRecord.filter(Column("folderID") == key).deleteAll(db)
+                try HiddenSongRecord.filter(Column("folderKey") == key).deleteAll(db)
                 _ = try FolderRecord.deleteOne(db, key: key)
             }
         }
@@ -377,6 +392,63 @@ final class LibraryDatabase {
         writeQueue.async { [self] in
             write("deleteSongs(\(ids.count))") { db in
                 _ = try SongRecord.deleteAll(db, keys: ids)
+            }
+        }
+    }
+
+    // MARK: - Hidden songs
+
+    private struct HiddenSongRecord: Codable, FetchableRecord, PersistableRecord {
+        static let databaseTableName = "hiddenSong"
+        var id: String
+        var folderKey: String?
+        var title: String
+        var artist: String
+        var songJSON: String
+        var hiddenAt: Date = Date()
+    }
+
+    /// Takes these songs out of the library but remembers them (see `HiddenSong`).
+    func hideSongs(_ songs: [Song]) {
+        guard !songs.isEmpty else { return }
+        writeQueue.async { [self] in
+            let encoder = JSONEncoder()
+            let hidden: [HiddenSongRecord] = songs.compactMap { song in
+                guard let json = try? encoder.encode(song), let text = String(data: json, encoding: .utf8) else { return nil }
+                let folderKey = song.cloud?.folderKey ?? record(for: song).folderID
+                return HiddenSongRecord(id: song.id, folderKey: folderKey, title: song.title,
+                                        artist: song.artist, songJSON: text)
+            }
+            write("hideSongs(\(songs.count))") { db in
+                _ = try SongRecord.deleteAll(db, keys: songs.map(\.id))
+                for h in hidden { try h.save(db) }
+            }
+        }
+    }
+
+    /// Hidden songs, most recently hidden first. Blocking; call off the main thread.
+    func fetchHiddenSongs() -> [HiddenSong] {
+        let decoder = JSONDecoder()
+        return readAfterWrites("fetchHiddenSongs") { db in
+            try HiddenSongRecord.order(Column("hiddenAt").desc).fetchAll(db).compactMap { r in
+                guard let song = try? decoder.decode(Song.self, from: Data(r.songJSON.utf8)) else { return nil }
+                return HiddenSong(song: song, folderKey: r.folderKey, hiddenAt: r.hiddenAt)
+            }
+        }
+    }
+
+    /// Forgets hidden songs (restored, or their folder was removed).
+    func unhideSongs(ids: [String]) {
+        guard !ids.isEmpty else { return }
+        writeQueue.async { [self] in
+            write("unhideSongs") { db in _ = try HiddenSongRecord.deleteAll(db, keys: ids) }
+        }
+    }
+
+    func deleteHiddenSongs(folderKey: String) {
+        writeQueue.async { [self] in
+            write("deleteHiddenSongs") { db in
+                _ = try HiddenSongRecord.filter(Column("folderKey") == folderKey).deleteAll(db)
             }
         }
     }

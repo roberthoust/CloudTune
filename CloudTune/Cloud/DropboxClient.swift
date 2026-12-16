@@ -87,6 +87,30 @@ struct DropboxClient {
         try fm.moveItem(at: temp, to: destination)
     }
 
+    /// Downloads only the first `bytes` of a file (where most formats keep their tags and cover).
+    func downloadStart(fileID: String, bytes: Int) async throws -> Data {
+        try await downloadRange(fileID: fileID, range: "bytes=0-\(max(bytes, 1) - 1)")
+    }
+
+    /// Downloads a file from byte `offset` to its end.
+    func downloadTail(fileID: String, from offset: Int) async throws -> Data {
+        try await downloadRange(fileID: fileID, range: "bytes=\(offset)-")
+    }
+
+    private func downloadRange(fileID: String, range: String) async throws -> Data {
+        var req = URLRequest(url: URL(string: "https://content.dropboxapi.com/2/files/download")!)
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(try await tokens.accessToken())", forHTTPHeaderField: "Authorization")
+        req.setValue(Self.apiArg(["path": fileID]), forHTTPHeaderField: "Dropbox-API-Arg")
+        req.setValue(range, forHTTPHeaderField: "Range")
+        let (data, resp) = try await session.data(for: req)
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            throw DropboxError.http(status, String(data: data, encoding: .utf8) ?? "")
+        }
+        return data
+    }
+
     // MARK: - Helpers
 
     private func rpc<T: Decodable>(_ endpoint: String, body: [String: Any]) async throws -> T {

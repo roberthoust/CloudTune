@@ -10,6 +10,8 @@ struct LibraryView: View {
 
     @State private var showFolderPicker = false
     @State private var showFolderManager = false
+    @State private var showSongPicker = false
+    @State private var showSources = false
 
     /// First run (or everything removed): show how to get started instead of empty tiles.
     private var showWelcome: Bool {
@@ -72,8 +74,15 @@ struct LibraryView: View {
                             Button("Import Album/Folder", systemImage: "folder.badge.plus") {
                                 showFolderPicker = true
                             }
+                            Button("Import Songs", systemImage: "music.note") {
+                                showSongPicker = true
+                            }
                             Button("Add from Dropbox", systemImage: "icloud.and.arrow.down") {
                                 if pro.isPro { showDropbox = true } else { paywallReason = .cloud }
+                            }
+                            Divider()
+                            Button("Manage Sources", systemImage: "folder.badge.gearshape") {
+                                showSources = true
                             }
                         } label: {
                             Label("Add", systemImage: "plus")
@@ -85,6 +94,8 @@ struct LibraryView: View {
                     }
                 }
                 .folderImporter(isPresented: $showFolderPicker)
+                .songImporter(isPresented: $showSongPicker)
+                .navigationDestination(isPresented: $showSources) { SourcesView() }
                 .sheet(isPresented: $showDropbox) { DropboxSheet() }
                 .sheet(item: $paywallReason) { PaywallView(reason: $0) }
             }

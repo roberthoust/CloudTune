@@ -76,13 +76,15 @@ private struct AlbumSongRow: View {
                     .font(.subheadline)
                     .foregroundColor(.primary)
                     .lineLimit(2)
-                Text(metadata.artist.isEmpty ? "Unknown Artist" : metadata.artist)
+                Text(metadata.artist.isEmpty ? (song.cloud != nil ? "Dropbox" : "Unknown Artist") : metadata.artist)
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .lineLimit(1)
             }
 
             Spacer()
+
+            CloudBadge(song: song)
 
             if isCurrent {
                 Image(systemName: "waveform.circle.fill")
@@ -100,14 +102,8 @@ private struct AlbumSongRow: View {
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color("appAccent").opacity(0.2), lineWidth: 1))
                 .shadow(color: Color("appAccent").opacity(0.25), radius: 4, x: 0, y: 2)
         )
-        .contextMenu {
-            Button {
-                playbackVM.songToAddToPlaylist = song
-                playbackVM.showAddToPlaylistSheet = true
-            } label: {
-                Label("Add to Playlist", systemImage: "text.badge.plus")
-            }
-        }
+        .contentShape(RoundedRectangle(cornerRadius: 12))
+        .contextMenu { SongMenuItems(song: song) }
         .task(id: song.id) {
             // Prefer VM thumbnail cache; fallback to direct decode
             if let thumb = await libraryVM.thumbnailFor(song: song, side: CGSize(width: side, height: side)) {
@@ -137,6 +133,13 @@ struct AlbumDetailView: View {
 
     @EnvironmentObject private var libraryVM: LibraryViewModel
     @EnvironmentObject private var playbackVM: PlaybackViewModel
+
+    /// The songs as they are in the library now: removed songs drop out, and changed
+    /// tags or covers show right away.
+    private var liveSongs: [Song] {
+        let ids = Set(songs.map(\.id))
+        return libraryVM.songs.filter { ids.contains($0.id) }
+    }
 
     @State private var selectedSort: AlbumSongSort = .track
     @State private var isPresentingPlayer = false
@@ -172,7 +175,7 @@ struct AlbumDetailView: View {
         }
     }
 
-    private var headerArtworkData: Data? { songs.first?.artwork }
+    private var headerArtworkData: Data? { liveSongs.first?.artwork }
 
     var body: some View {
         VStack(spacing: 16) {
@@ -184,7 +187,7 @@ struct AlbumDetailView: View {
                     Text(albumName)
                         .font(.title2.bold())
                         .lineLimit(2)
-                    Text("\(songs.count) item\(songs.count == 1 ? "" : "s")")
+                    Text("\(liveSongs.count) item\(liveSongs.count == 1 ? "" : "s")")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
@@ -213,7 +216,7 @@ struct AlbumDetailView: View {
             HStack(spacing: 12) {
                 Button {
                     playbackVM.isShuffle = false
-                    let list = sorted(songs)
+                    let list = sorted(liveSongs)
                     guard let first = list.first else { return }
                     playbackVM.play(song: first, in: list, contextName: albumName)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { isPresentingPlayer = true }
@@ -226,7 +229,7 @@ struct AlbumDetailView: View {
                 }
 
                 Button {
-                    let list = sorted(songs)
+                    let list = sorted(liveSongs)
                     guard !list.isEmpty else { return }
 
                     // Turn on shuffle mode in the player UI/state
@@ -256,7 +259,7 @@ struct AlbumDetailView: View {
             // Songs list styled like FolderDetailView
             ScrollView {
                 LazyVStack(spacing: 14) {
-                    ForEach(sorted(songs)) { song in
+                    ForEach(sorted(liveSongs)) { song in
                         AlbumSongRow(
                             song: song,
                             isCurrent: playbackVM.currentSong?.id == song.id
@@ -264,7 +267,7 @@ struct AlbumDetailView: View {
                         .environmentObject(libraryVM)
                         .environmentObject(playbackVM)
                         .onTapGesture {
-                            let list = sorted(songs)
+                            let list = sorted(liveSongs)
                             if playbackVM.currentSong?.id == song.id {
                                 isPresentingPlayer = true
                             } else {

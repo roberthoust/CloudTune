@@ -362,13 +362,16 @@ class PlaybackViewModel: NSObject, ObservableObject {
         }
     }
     
-    /// Downloads the next cloud song in the queue ahead of time, so tracks follow without a gap.
+    /// Downloads the next two cloud songs in the queue ahead of time (one after the other),
+    /// so tracks follow without a wait, even when skipping ahead.
     private func prefetchNextCloudSong() {
         let queue = songQueue
-        guard currentIndex + 1 < queue.count else { return }
-        let next = queue[currentIndex + 1]
-        guard let cloud = next.cloud, !cloud.isDownloaded else { return }
-        Task { try? await CloudDownloads.shared.ensureDownloaded(next) }
+        let upcoming = queue.dropFirst(currentIndex + 1).prefix(2)
+            .filter { $0.cloud.map { !$0.isDownloaded } ?? false }
+        guard !upcoming.isEmpty else { return }
+        Task {
+            for song in upcoming { try? await CloudDownloads.shared.ensureDownloaded(song) }
+        }
     }
 
     func togglePlayPause() {

@@ -46,23 +46,7 @@ struct SettingsView: View {
             } message: {
                 Text("Dropbox songs stay in your library and downloaded ones keep playing. Others can't download until you connect again.")
             }
-            .fileImporter(
-                isPresented: $showSongPicker,
-                allowedContentTypes: [.audio],   // MP3, FLAC, M4A, WAV, AIFF, …
-                allowsMultipleSelection: true
-            ) { result in
-                switch result {
-                case .success(let urls):
-                    // Only the picked songs, played from where they are (nothing is copied).
-                    Task {
-                        importState.isImporting = true
-                        await libraryVM.importFiles(urls)
-                        importState.isImporting = false
-                    }
-                case .failure(let error):
-                    print("❌ Failed to import song: \(error)")
-                }
-            }
+            .songImporter(isPresented: $showSongPicker)
         }
         .preferredColorScheme(colorScheme(for: selectedColorScheme))
         .overlay {
@@ -154,8 +138,8 @@ struct SettingsView: View {
             }
             .tint(Color("appAccent"))
 
-            NavigationLink(destination: ImportManagerView()) {
-                Label("Manage Imports", systemImage: "folder")
+            NavigationLink(destination: SourcesView()) {
+                Label("Sources", systemImage: "folder.badge.gearshape")
                     .fontWeight(.medium)
                     .padding(.vertical, 6)
                     .foregroundStyle(.tint)
@@ -380,100 +364,3 @@ struct SettingsView: View {
     }
 }
 
-struct ImportManagerView: View {
-    @EnvironmentObject var libraryVM: LibraryViewModel
-    @State private var folderToDelete: URL?
-    @State private var showDeleteConfirmation = false
-
-    var body: some View {
-        NavigationStack {
-            List {
-                if !libraryVM.importedFiles.isEmpty {
-                    Section(header: Text("Imported Songs").font(.headline).foregroundColor(Color("appAccent")),
-                            footer: Text("Removing a song only removes it from CloudTune. The file stays where it is.")) {
-                        ForEach(libraryVM.importedFiles, id: \.self) { file in
-                            Text(file.deletingPathExtension().lastPathComponent)
-                                .lineLimit(1)
-                        }
-                        .onDelete { offsets in
-                            for url in offsets.map({ libraryVM.importedFiles[$0] }) {
-                                libraryVM.removeImportedFile(url)
-                            }
-                        }
-                    }
-                }
-
-                if !libraryVM.cloudFolders.isEmpty {
-                    Section(header: Text("Dropbox Folders").font(.headline).foregroundColor(Color("appAccent")),
-                            footer: Text("Removing a folder removes its songs and their downloads from CloudTune. Nothing in Dropbox changes.")) {
-                        ForEach(libraryVM.cloudFolders) { folder in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(folder.name)
-                                Text(folder.path.isEmpty ? "Dropbox" : folder.path)
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                        .onDelete { offsets in
-                            for folder in offsets.map({ libraryVM.cloudFolders[$0] }) {
-                                libraryVM.removeCloudFolder(folder)
-                            }
-                        }
-                    }
-                }
-
-                Section(header: Text("Imported Folders").font(.headline).foregroundColor(Color("appAccent"))) {
-                    if libraryVM.savedFolders.isEmpty {
-                        Text("No folders imported.")
-                            .foregroundColor(.gray)
-                            .padding()
-                    } else {
-                        ForEach(libraryVM.savedFolders, id: \.self) { folder in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(folder.lastPathComponent)
-                                        .font(.body)
-                                        .foregroundColor(.primary)
-                                    Text(folder.path)
-                                        .font(.caption2)
-                                        .foregroundColor(.secondary)
-                                        .lineLimit(1)
-                                }
-                                Spacer()
-                                Button {
-                                    folderToDelete = folder
-                                    showDeleteConfirmation = true
-                                } label: {
-                                    Label("Delete", systemImage: "trash")
-                                        .labelStyle(IconOnlyLabelStyle())
-                                        .padding(8)
-                                        .background(Color.red.opacity(0.15))
-                                        .clipShape(Circle())
-                                        .foregroundStyle(.tint)
-                                        .symbolRenderingMode(.monochrome)
-                                }
-                                .tint(.red)
-                                .buttonStyle(BorderlessButtonStyle())
-                            }
-                            .padding(.vertical, 6)
-                        }
-                    }
-                }
-            }
-            .listStyle(.insetGrouped)
-            .navigationTitle("Manage Imports")
-            .confirmationDialog("Are you sure you want to remove this folder?", isPresented: $showDeleteConfirmation, titleVisibility: .visible) {
-                Button("Delete", role: .destructive) {
-                    if let folder = folderToDelete {
-                        libraryVM.removeFolder(folder)
-                        folderToDelete = nil
-                    }
-                }
-                Button("Cancel", role: .cancel) {
-                    folderToDelete = nil
-                }
-            }
-        }
-    }
-}

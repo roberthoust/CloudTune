@@ -154,4 +154,84 @@ struct DropboxTests {
         let song = Song(id: "x", title: "T", artist: "", album: "Goblin", duration: 0, url: URL(fileURLWithPath: "/x.mp3"))
         #expect(AlbumLookup.groups(in: [song], defaultArtworkID: nil).isEmpty)
     }
+
+    // MARK: - Reading tags without downloading the whole song
+
+    @Test func id3TagSizeReadsSynchsafeHeader() {
+        // "ID3", v4.0, no flags, size 0x00 0x00 0x02 0x01 = 257 (7 bits per byte) + 10-byte header
+        let header = Data([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 2, 1])
+        #expect(FileTags.id3TagSize(header) == 267)
+        #expect(FileTags.id3TagSize(Data("fLaC0000000".utf8)) == nil)
+    }
+
+    @Test func mp4BoxesHandleLargeSizes() {
+        var d = Data([0, 0, 0, 16]) + Data("ftyp".utf8) + Data(count: 8)
+        d += Data([0, 0, 0, 1]) + Data("mdat".utf8) + Data([0, 0, 0, 0, 0, 0, 0, 0x20]) + Data(count: 16)
+        d += Data([0, 0, 0, 8]) + Data("moov".utf8)
+        let boxes = FileTags.mp4Boxes(d)
+        #expect(boxes.map(\.type) == ["ftyp", "mdat", "moov"])
+        #expect(boxes[1].size == 32)
+        #expect(boxes[2].offset == 48)
+    }
+
+    /// The sample song keeps its tags after the audio (like many M4A files): only the header and
+    /// the tail should be downloaded, and the tags and length still come through.
+    @MainActor @Test func m4aTagsAtTheEndAreReadWithoutTheAudio() async throws {
+        let url = try #require(Bundle.main.url(forResource: "DemoSong", withExtension: "m4a"))
+        let file = try Data(contentsOf: url)
+        let store = DropboxTokenStore(session: MockURLProtocol.session(), keychainService: "DropboxTests-\(UUID().uuidString)")
+        await store.setTokensForTesting(DropboxTokens(accessToken: "T", refreshToken: "R",
+                                                      expiresAt: .distantFuture, accountID: nil))
+        MockURLProtocol.handler = { req in
+            // "bytes=A-B" or "bytes=A-"
+            let range = req.value(forHTTPHeaderField: "Range")!.dropFirst("bytes=".count).split(separator: "-", omittingEmptySubsequences: false)
+            let lo = Int(range[0])!
+            let hi = range[1].isEmpty ? file.count - 1 : min(Int(range[1])!, file.count - 1)
+            return (206, file.subdata(in: lo..<(hi + 1)))
+        }
+        let downloads = CloudDownloads(client: DropboxClient(tokens: store, session: MockURLProtocol.session()))
+        let cloud = CloudFile(provider: "dropbox", fileID: "id:test-\(UUID().uuidString)", path: "/Music/demo.m4a", folderKey: "dropbox:/music")
+        let song = Song(id: "dropbox:x", title: "demo", artist: "", album: "Music", duration: 0,
+                        url: cloud.localURL, cloud: cloud)
+
+        let tags = await downloads.readTagsAhead(song)
+        #expect(tags.title == "Study and Relax")
+        #expect(tags.artist == "Kevin MacLeod")
+        #expect(abs((tags.duration ?? 0) - 90) < 1)
+        let fetched = MockURLProtocol.requests.compactMap { $0.value(forHTTPHeaderField: "Range") }
+        #expect(fetched.count == 2)               // the start, then the tail after the audio
+        #expect(!cloud.isDownloaded)              // the song itself wasn't downloaded
+    }
+
+    // MARK: - Hidden songs
+
+    @Test func hiddenSongsLeaveTheLibraryAndComeBack() throws {
+        let db = try LibraryDatabase(dbQueue: DatabaseQueue())
+        let key = CloudFile.dropboxFolderKey(path: "/music/goblin")
+        db.saveCloudFolder(CloudFolder(key: key, name: "Goblin", provider: "dropbox", path: "/Music/Goblin"))
+        func song(_ n: Int) -> Song {
+            let cloud = CloudFile(provider: "dropbox", fileID: "id:\(n)", path: "/Music/Goblin/0\(n) Song.mp3", folderKey: key)
+            var s = Song(id: "dropbox:id:\(n)", title: "Song \(n)", artist: "Tyler", album: "Goblin", duration: 0,
+                         url: cloud.localURL, cloud: cloud)
+            s.trackNumber = n
+            return s
+        }
+        db.saveSongs([song(1), song(2)])
+
+        db.hideSongs([song(2)])
+        #expect(db.fetchSongs().map(\.id) == ["dropbox:id:1"])
+        let hidden = db.fetchHiddenSongs()
+        #expect(hidden.map(\.id) == ["dropbox:id:2"])
+        #expect(hidden.first?.folderKey == key)
+        #expect(hidden.first?.song.trackNumber == 2)          // the whole song is kept
+
+        db.unhideSongs(ids: ["dropbox:id:2"])
+        #expect(db.fetchHiddenSongs().isEmpty)
+
+        // Removing the folder forgets its hidden songs too.
+        db.hideSongs([song(1)])
+        db.deleteFolder(key: key)
+        #expect(db.fetchHiddenSongs().isEmpty)
+        #expect(db.fetchSongs().isEmpty)
+    }
 }

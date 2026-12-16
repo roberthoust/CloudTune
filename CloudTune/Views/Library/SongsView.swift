@@ -105,8 +105,6 @@ struct SongRow: View {
     let song: Song
     @EnvironmentObject var libraryVM: LibraryViewModel
     @EnvironmentObject var playbackVM: PlaybackViewModel
-    @ObservedObject private var downloads = CloudDownloads.shared
-
     private let artSide: CGFloat = 60
 
     var isPlaying: Bool { playbackVM.currentSong?.id == song.id }
@@ -147,15 +145,7 @@ struct SongRow: View {
 
             Spacer()
 
-            if let cloud = song.cloud {
-                if downloads.isDownloading(song.id) {
-                    ProgressView().accessibilityLabel("Downloading")
-                } else if !cloud.isDownloaded {
-                    Image(systemName: "icloud")
-                        .foregroundStyle(.secondary)
-                        .accessibilityLabel("In Dropbox, downloads when played")
-                }
-            }
+            CloudBadge(song: song)
 
             if isPlaying {
                 Image(systemName: "waveform.circle.fill")
@@ -173,6 +163,8 @@ struct SongRow: View {
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color("appAccent").opacity(0.2), lineWidth: 1))
                 .shadow(color: Color("appAccent").opacity(0.25), radius: 4, x: 0, y: 2)
         )
+        .contentShape(RoundedRectangle(cornerRadius: 12))
+        .contextMenu { SongMenuItems(song: song) }
     }
 }
 

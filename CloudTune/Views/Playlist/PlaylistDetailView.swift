@@ -210,13 +210,15 @@ private struct InlinePlaylistSongRow: View {
                     .font(.subheadline)
                     .foregroundColor(.primary)
                     .lineLimit(2)
-                Text(metadata.artist.isEmpty ? "Unknown Artist" : metadata.artist)
+                Text(metadata.artist.isEmpty ? (song.cloud != nil ? "Dropbox" : "Unknown Artist") : metadata.artist)
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .lineLimit(1)
             }
 
             Spacer()
+
+            CloudBadge(song: song)
 
             if isPlaying {
                 Image(systemName: "waveform.circle.fill")
