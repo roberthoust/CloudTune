@@ -280,7 +280,7 @@ private func readFlacInfoDictionary(_ url: URL) -> [String:String] {
 /// IMPORTANT:
 /// - We DO NOT overwrite existing non-placeholder fields later unless MB confidence allows it
 /// - If `artist` is missing/placeholder or equals `album`, we prefer `albumArtist` at step 0.
-private func readLocalTags(from url: URL) -> LocalProbeResult {
+private func readLocalTags(from url: URL) async -> LocalProbeResult {
     let ext = url.pathExtension.lowercased()
 
     // 1) FLAC → Vorbis Comments (via AudioToolbox)
@@ -290,8 +290,8 @@ private func readLocalTags(from url: URL) -> LocalProbeResult {
         let year = d["date"].flatMap { String($0.prefix(4)) } ?? d["year"]
 
         // Duration: get via AVURLAsset even for FLAC (works reliably).
-        let asset = AVURLAsset(url: url)
-        let dur = asset.duration.isNumeric ? CMTimeGetSeconds(asset.duration) : nil
+        let durTime = try? await AVURLAsset(url: url).load(.duration)
+        let dur = durTime.flatMap { $0.isNumeric ? CMTimeGetSeconds($0) : nil }
 
         return LocalProbeResult(
             title: d["title"],
@@ -307,35 +307,39 @@ private func readLocalTags(from url: URL) -> LocalProbeResult {
 
     // 2) Other containers (MP3/MP4) → AVFoundation common/ID3/iTunes atoms
     let asset = AVURLAsset(url: url)
-    let meta = asset.commonMetadata
+    let (meta, durationTime) = (try? await asset.load(.commonMetadata, .duration)) ?? ([], .invalid)
 
-    // Album Artist (iTunes + ID3 TPE2/Band)
-    let albumArtist =
-        AVMetadataItem.metadataItems(from: meta, filteredByIdentifier: .iTunesMetadataAlbumArtist).first?.stringValue
-        ?? AVMetadataItem.metadataItems(from: meta, filteredByIdentifier: .id3MetadataBand).first?.stringValue
-
-    func string(_ key: AVMetadataKey, keySpace: AVMetadataKeySpace) -> String? {
-        AVMetadataItem.metadataItems(from: meta, withKey: key, keySpace: keySpace).first?.stringValue
+    /// First item with this identifier, as text (or a number as text).
+    func value(_ id: AVMetadataIdentifier) async -> String? {
+        guard let item = AVMetadataItem.metadataItems(from: meta, filteredByIdentifier: id).first else { return nil }
+        if let s = (try? await item.load(.stringValue)) ?? nil { return s }
+        return ((try? await item.load(.numberValue)) ?? nil)?.stringValue
+    }
+    func string(_ key: AVMetadataKey, keySpace: AVMetadataKeySpace) async -> String? {
+        guard let item = AVMetadataItem.metadataItems(from: meta, withKey: key, keySpace: keySpace).first else { return nil }
+        return (try? await item.load(.stringValue)) ?? nil
     }
 
-    let title = AVMetadataItem.metadataItems(from: meta, filteredByIdentifier: .commonIdentifierTitle).first?.stringValue
-        ?? string(.id3MetadataKeyTitleDescription, keySpace: .id3)
+    // Album Artist (iTunes + ID3 TPE2/Band)
+    var albumArtist = await value(.iTunesMetadataAlbumArtist)
+    if albumArtist == nil { albumArtist = await value(.id3MetadataBand) }
 
-    let artist = AVMetadataItem.metadataItems(from: meta, filteredByIdentifier: .commonIdentifierArtist).first?.stringValue
-        ?? string(.id3MetadataKeyLeadPerformer, keySpace: .id3)
+    var title = await value(.commonIdentifierTitle)
+    if title == nil { title = await string(.id3MetadataKeyTitleDescription, keySpace: .id3) }
 
-    let album = AVMetadataItem.metadataItems(from: meta, filteredByIdentifier: .commonIdentifierAlbumName).first?.stringValue
-        ?? string(.id3MetadataKeyAlbumTitle, keySpace: .id3)
+    var artist = await value(.commonIdentifierArtist)
+    if artist == nil { artist = await string(.id3MetadataKeyLeadPerformer, keySpace: .id3) }
+
+    var album = await value(.commonIdentifierAlbumName)
+    if album == nil { album = await string(.id3MetadataKeyAlbumTitle, keySpace: .id3) }
 
     // Pull track/disc from both ID3 and iTunes atoms.
     // ID3 often stores them as "3/12"; iTunes atoms can be numeric.
-    let trackString =
-        AVMetadataItem.metadataItems(from: meta, filteredByIdentifier: .id3MetadataTrackNumber).first?.stringValue
-        ?? AVMetadataItem.metadataItems(from: meta, filteredByIdentifier: .iTunesMetadataTrackNumber).first?.numberValue?.stringValue
+    var trackString = await value(.id3MetadataTrackNumber)
+    if trackString == nil { trackString = await value(.iTunesMetadataTrackNumber) }
 
-    let discString =
-        AVMetadataItem.metadataItems(from: meta, filteredByIdentifier: .id3MetadataPartOfASet).first?.stringValue
-        ?? AVMetadataItem.metadataItems(from: meta, filteredByIdentifier: .iTunesMetadataDiscNumber).first?.numberValue?.stringValue
+    var discString = await value(.id3MetadataPartOfASet)
+    if discString == nil { discString = await value(.iTunesMetadataDiscNumber) }
 
     func parsePairFirstInt(_ s: String?) -> Int? {
         guard let s = s?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
@@ -343,13 +347,12 @@ private func readLocalTags(from url: URL) -> LocalProbeResult {
     }
 
     // Year can be ID3 (Year) or iTunes (ReleaseDate = "YYYY-MM-DD" or full ISO)
-    let yearString =
-        AVMetadataItem.metadataItems(from: meta, filteredByIdentifier: .id3MetadataYear).first?.stringValue
-        ?? AVMetadataItem.metadataItems(from: meta, filteredByIdentifier: .iTunesMetadataReleaseDate).first?.stringValue
+    var yearString = await value(.id3MetadataYear)
+    if yearString == nil { yearString = await value(.iTunesMetadataReleaseDate) }
 
     let year = yearString.flatMap { String($0.prefix(4)) }
 
-    let duration = asset.duration.isNumeric ? CMTimeGetSeconds(asset.duration) : nil
+    let duration = durationTime.isNumeric ? CMTimeGetSeconds(durationTime) : nil
 
     return LocalProbeResult(
         title: title,
@@ -556,7 +559,7 @@ final class MetadataEnricher {
 
     /// Main entry: Local tags → folder hints → filename → MusicBrainz → Artwork
     static func enrich(_ song: Song) async throws -> Song {
-        let working = enrichLocal(song)
+        let working = await enrichLocal(song)
         let hints = folderHints(from: song.url)
         let nameNoExt = song.url.deletingPathExtension().lastPathComponent
         let parsed = splitArtistTitle(nameNoExt, fallbackArtist: working.artist.isEmpty ? nil : working.artist)
@@ -571,13 +574,13 @@ final class MetadataEnricher {
 
     /// Steps 1–2b only: local tags, album-artist fix, folder hints, filename parsing.
     /// No network and no file writes, so it is fast enough to run during import.
-    static func enrichLocal(_ song: Song) -> Song {
+    static func enrichLocal(_ song: Song) async -> Song {
         var working = song
 
         // STEP 1 — LOCAL TAGS
         // Read everything we can from the file first (works offline, fastest).
         // Also capture albumArtist for the common "Artist == Album" bad-tag case.
-        let local = readLocalTags(from: song.url)
+        let local = await readLocalTags(from: song.url)
         working.title       = coalesceSmart(local.title, working.title)
         working.artist      = coalesceSmart(local.artist, working.artist)
         working.album       = coalesceSmart(local.album, working.album)

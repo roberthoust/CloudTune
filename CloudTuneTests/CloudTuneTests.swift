@@ -66,6 +66,54 @@ struct CloudTuneTests {
         #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent(".metadata").path))
     }
 
+    @Test func scanLocalReadsSubfoldersWithTheirOwnCovers() async throws {
+        // Music/ArtistA/Album One/{01,02}.wav + cover.png, Music/ArtistB/Album Two/01.wav, Music/loose.wav
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SubfolderTest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let albumOne = root.appendingPathComponent("ArtistA/Album One", isDirectory: true)
+        let albumTwo = root.appendingPathComponent("ArtistB/Album Two", isDirectory: true)
+        let hidden = root.appendingPathComponent(".hidden", isDirectory: true)
+        for dir in [albumOne, albumTwo, hidden] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1)!
+        func writeSong(_ url: URL) throws {
+            let file = try AVAudioFile(forWriting: url, settings: format.settings)
+            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4410)!
+            buffer.frameLength = 4410
+            try file.write(from: buffer)
+        }
+        try writeSong(albumOne.appendingPathComponent("01 One.wav"))
+        try writeSong(albumOne.appendingPathComponent("02 Two.wav"))
+        try writeSong(albumTwo.appendingPathComponent("01 Three.wav"))
+        try writeSong(root.appendingPathComponent("Loose.wav"))
+        try writeSong(hidden.appendingPathComponent("skip.wav"))            // hidden folders are skipped
+        let cover = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).pngData { ctx in
+            UIColor.red.setFill(); ctx.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        }
+        try cover.write(to: albumOne.appendingPathComponent("cover.png"))
+
+        let scan = await SongLoader.scanLocal(from: root)
+
+        #expect(scan.songs.count == 4)
+        let byTitle = Dictionary(uniqueKeysWithValues: scan.songs.map { ($0.url.lastPathComponent, $0) })
+        let one = try #require(byTitle["01 One.wav"]), three = try #require(byTitle["01 Three.wav"])
+        let loose = try #require(byTitle["Loose.wav"])
+        // Album One's cover is its own image; the others get the default cover.
+        #expect(one.artwork == cover)
+        #expect(byTitle["02 Two.wav"]?.artworkID == one.artworkID)
+        #expect(three.artworkID != one.artworkID && three.artworkID != nil)
+        #expect(loose.artworkID == SongLoader.defaultCoverArtworkID)
+        // Untagged: Artist/Album folders give the artist; track numbers come from file names.
+        #expect(one.artist == "ArtistA")
+        #expect(three.artist == "ArtistB")
+        #expect(one.trackNumber == 1 && byTitle["02 Two.wav"]?.trackNumber == 2)
+        // Grouped per folder, so each subfolder becomes its own album.
+        let groups = LibraryViewModel.groupedByFolder(scan.songs)
+        #expect(groups.count == 3)
+    }
+
     @Test func onlineLookupOnlyForIncompleteSongs() {
         let url = URL(fileURLWithPath: "/x.mp3")
         let complete = Song(title: "T", artist: "A", album: "Al", duration: 120, url: url)
