@@ -1,9 +1,15 @@
-# Xcode project
-*.xcuserdata
+# Xcode
+xcuserdata/
 *.xcuserstate
 *.xcscmblueprint
 DerivedData/
 build/
+*.xcresult
 *.log
-*.xcworkspace/xcshareddata/
+
+# Swift Package Manager: keep Package.resolved (pins dependency versions), skip local caches
+.swiftpm/
+.build/
+
+# macOS
 .DS_Store

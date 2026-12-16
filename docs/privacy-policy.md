@@ -12,7 +12,7 @@ CloudTune is a music player for music you already own. It's made by {{ site.deve
 ## The short version
 
 - **We don't collect your personal data.** CloudTune has no accounts, no sign-up, no analytics, no ads and no tracking, and we don't run a server that receives your data.
-- **Your library stays on your device.** Song details, playlists and settings are stored on your iPhone or iPad.
+- **Your library stays on your device.** Song details, playlists and settings are stored on your iPhone.
 - **To fill in missing song and album details, CloudTune looks them up** in two free public music databases, MusicBrainz and the Cover Art Archive (details below).
 - **We never sell or share your information**, because we don't have it.
 
@@ -43,7 +43,7 @@ These services are run by the non-profit MetaBrainz Foundation, with the Interne
 
 ## Dropbox (optional, CloudTune Pro)
 
-If you choose to connect Dropbox, you sign in on Dropbox's own page. CloudTune never sees your Dropbox password. CloudTune gets **read-only** access: it can list your folders and download the music you choose to play, and it can't change or delete anything in your Dropbox. The sign-in token is stored in your device's Keychain, and downloaded songs are kept in the app's storage on your device. Nothing from your Dropbox is sent to us. Dropbox's [Privacy Policy](https://www.dropbox.com/privacy) applies to your Dropbox account. You can disconnect Dropbox at any time in CloudTune's Settings.
+If you choose to connect Dropbox, you sign in on Dropbox's own page. CloudTune never sees your Dropbox password. CloudTune gets **read-only** access: it can list your folders and stream or download the music you choose to play, and it can't change or delete anything in your Dropbox. The sign-in token is stored in your device's Keychain, and downloaded songs are kept in the app's storage on your device. Nothing from your Dropbox is sent to us. Dropbox's [Privacy Policy](https://www.dropbox.com/privacy) applies to your Dropbox account. You can disconnect Dropbox at any time in CloudTune's Settings.
 
 ## Purchases
 

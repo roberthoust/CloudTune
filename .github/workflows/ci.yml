@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Build and test
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show Xcode and simulators
+        run: |
+          xcodebuild -version
+          xcrun simctl list devices available | grep -E "iPhone 16 " | head -5
+
+      - name: Unit and UI tests
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project CloudTune.xcodeproj \
+            -scheme CloudTune \
+            -destination 'platform=iOS Simulator,name=iPhone 16' \
+            -derivedDataPath DerivedData \
+            -resultBundlePath TestResults.xcresult \
+            -only-testing:CloudTuneTests \
+            -only-testing:CloudTuneUITests/CloudTuneUITests/testWelcomeSampleSongAndPaywall \
+            | tee xcodebuild.log | grep -E "^(Test Suite|Test Case|.*error:|\*\* )|✘|✔︎? Test run" || true
+          grep -q "\*\* TEST SUCCEEDED \*\*" xcodebuild.log
+
+      - name: Upload test results
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: |
+            TestResults.xcresult
+            xcodebuild.log
+          retention-days: 7
