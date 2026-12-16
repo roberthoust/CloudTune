@@ -1,6 +1,15 @@
 {
-  "originHash" : "2a73b849509aa5daf7fca444d9b1ab2317637987e0a5b26f8f10766fbbf77699",
+  "originHash" : "6753c8309fe5c299c39835c8aa97899635447cf26103c95ecb809f163dbca993",
   "pins" : [
+    {
+      "identity" : "audiostreaming",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/dimitris-c/AudioStreaming",
+      "state" : {
+        "revision" : "075952b171e9bc1d4943beb386f5a669f8f7ff4a",
+        "version" : "1.5.0"
+      }
+    },
     {
       "identity" : "grdb.swift",
       "kind" : "remoteSourceControl",

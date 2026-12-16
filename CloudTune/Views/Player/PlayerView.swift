@@ -385,20 +385,24 @@ struct PlayerView: View {
             }
             .accessibilityLabel("Previous")
             Button(action: { playbackVM.togglePlayPause() }) {
-                if playbackVM.downloadingSongID != nil {
-                    // Cloud song downloading before it can play.
-                    ProgressView()
-                        .controlSize(.large)
-                        .frame(width: 70, height: 70)
-                        .background(Circle().fill(Color("appAccent").opacity(0.15)))
-                } else {
-                    Image(systemName: playbackVM.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 70, height: 70)
-                }
+                let loading = playbackVM.downloadingSongID != nil
+                Image(systemName: playbackVM.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 70, height: 70)
+                    .opacity(loading ? 0.55 : 1)
+                    .scaleEffect(loading ? 0.92 : 1)
+                    .overlay {
+                        // Dropbox song getting ready: a ring spins around the button.
+                        if loading {
+                            LoadingRing(lineWidth: 3.5)
+                                .frame(width: 84, height: 84)
+                                .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                        }
+                    }
+                    .animation(.easeOut(duration: 0.2), value: loading)
             }
-            .accessibilityLabel(playbackVM.downloadingSongID != nil ? "Downloading from Dropbox"
+            .accessibilityLabel(playbackVM.downloadingSongID != nil ? "Loading from Dropbox"
                                 : playbackVM.isPlaying ? "Pause" : "Play")
             Button(action: { playbackVM.skipForward() }) {
                 Image(systemName: "forward.fill").font(.title2)

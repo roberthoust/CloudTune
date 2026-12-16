@@ -86,13 +86,7 @@ private struct AlbumSongRow: View {
 
             CloudBadge(song: song)
 
-            if isCurrent {
-                Image(systemName: "waveform.circle.fill")
-                    .accessibilityLabel("Now playing")
-                    .foregroundColor(Color("appAccent"))
-                    .imageScale(.large)
-                    .transition(.opacity)
-            }
+            NowPlayingMark(song: song)
         }
         .padding(.vertical, 10)
         .padding(.horizontal, 14)
@@ -176,6 +170,9 @@ struct AlbumDetailView: View {
     }
 
     private var headerArtworkData: Data? { liveSongs.first?.artwork }
+
+    /// Dropbox songs here can start without first asking Dropbox for a link.
+    private func prepareStreams() { CloudDownloads.shared.prepareStreams(for: sorted(liveSongs)) }
 
     var body: some View {
         VStack(spacing: 16) {
@@ -287,6 +284,7 @@ struct AlbumDetailView: View {
             Spacer(minLength: 0)
         }
         .navigationTitle(albumName)
+        .task { prepareStreams() }
         .navigationBarTitleDisplayMode(.inline)
         .tint(Color("appAccent"))
         .sheet(isPresented: $playbackVM.showAddToPlaylistSheet) {

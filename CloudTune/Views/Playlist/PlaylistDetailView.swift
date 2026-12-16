@@ -220,13 +220,7 @@ private struct InlinePlaylistSongRow: View {
 
             CloudBadge(song: song)
 
-            if isPlaying {
-                Image(systemName: "waveform.circle.fill")
-                    .accessibilityLabel("Now playing")
-                    .foregroundColor(Color("appAccent"))
-                    .imageScale(.large)
-                    .transition(.opacity)
-            }
+            NowPlayingMark(song: song)
         }
         .padding(.vertical, 10)
         .padding(.horizontal, 14)

@@ -87,6 +87,14 @@ struct DropboxClient {
         try fm.moveItem(at: temp, to: destination)
     }
 
+    /// A direct link to the file that works without sign-in for 4 hours (for streaming).
+    func temporaryLink(fileID: String) async throws -> URL {
+        struct Response: Decodable { let link: String }
+        let response: Response = try await rpc("files/get_temporary_link", body: ["path": fileID])
+        guard let url = URL(string: response.link) else { throw DropboxError.http(0, "bad link") }
+        return url
+    }
+
     /// Downloads only the first `bytes` of a file (where most formats keep their tags and cover).
     func downloadStart(fileID: String, bytes: Int) async throws -> Data {
         try await downloadRange(fileID: fileID, range: "bytes=0-\(max(bytes, 1) - 1)")

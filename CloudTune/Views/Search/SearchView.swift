@@ -104,7 +104,10 @@ struct SearchView: View {
 
             // The database matches title, artist and album, ignoring case and accents
             let found = await libraryVM.searchSongs(query)
-            if !Task.isCancelled { results = found }
+            if !Task.isCancelled {
+                results = found
+                CloudDownloads.shared.prepareStreams(for: found)   // Dropbox results start quicker
+            }
         }
     }
 }

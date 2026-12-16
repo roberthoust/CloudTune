@@ -55,6 +55,46 @@ final class CloudDownloads: ObservableObject {
         await onDownloaded?(song)
     }
 
+    /// Formats that play while they download. M4A isn't streamed: the streaming player
+    /// doesn't parse it reliably, so those download first (as before).
+    nonisolated static func canStream(_ song: Song) -> Bool {
+        guard let cloud = song.cloud else { return false }
+        let ext = (cloud.path as NSString).pathExtension.lowercased()
+        return ["mp3", "flac", "wav", "aif", "aiff"].contains(ext)
+    }
+
+    private var streamLinks: [String: (url: URL, expires: Date)] = [:]
+
+    /// A link the player can stream the song from while it downloads (Dropbox links last 4 hours;
+    /// they're reused for 3).
+    func streamURL(for song: Song) async throws -> URL {
+        guard let cloud = song.cloud, cloud.provider == "dropbox" else { throw DropboxError.notConnected }
+        if let cached = streamLinks[cloud.fileID], cached.expires > Date() { return cached.url }
+        let url = try await client.temporaryLink(fileID: cloud.fileID)
+        streamLinks[cloud.fileID] = (url, Date().addingTimeInterval(3 * 3600))
+        return url
+    }
+
+    /// Gets streaming links ahead of time for songs likely to be played next (an album or folder
+    /// that's open, the rest of the queue), so tapping one starts without asking Dropbox first.
+    /// Up to 25 at a time, 4 at once; links already fetched are skipped.
+    func prepareStreams(for songs: [Song]) {
+        let wanted = songs.filter { song in
+            guard Self.canStream(song), let cloud = song.cloud, !cloud.isDownloaded else { return false }
+            return (streamLinks[cloud.fileID]?.expires ?? .distantPast) <= Date()
+        }.prefix(25)
+        guard !wanted.isEmpty else { return }
+        Task { [weak self] in
+            for batch in Array(wanted).chunked(into: 4) {
+                await withTaskGroup(of: Void.self) { group in
+                    for song in batch {
+                        group.addTask { @MainActor [weak self] in _ = try? await self?.streamURL(for: song) }
+                    }
+                }
+            }
+        }
+    }
+
     /// Downloads songs to keep them on the phone (one at a time, in the background).
     func download(_ songs: [Song]) {
         let waiting = Set(queue.map(\.id))

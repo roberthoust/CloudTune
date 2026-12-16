@@ -77,6 +77,9 @@ struct FolderDetailView: View {
     // First artwork in the folder (nice touch for header)
     private var headerArtworkData: Data? { liveSongs.first?.artwork }
 
+    /// Dropbox songs here can start without first asking Dropbox for a link.
+    private func prepareStreams() { CloudDownloads.shared.prepareStreams(for: sorted(liveSongs)) }
+
     var body: some View {
         VStack(spacing: 16) {
             // Header
@@ -174,6 +177,7 @@ struct FolderDetailView: View {
             Spacer(minLength: 0)
         }
         .navigationTitle(title)
+        .task { prepareStreams() }
         .navigationBarTitleDisplayMode(.inline)
         .tint(Color("appAccent"))
         .fullScreenCover(isPresented: $isPresentingPlayer) {
@@ -261,13 +265,7 @@ private struct FolderSongRow: View {
 
             CloudBadge(song: song)
 
-            if isPlaying {
-                Image(systemName: "waveform.circle.fill")
-                    .accessibilityLabel("Now playing")
-                    .foregroundColor(Color("appAccent"))
-                    .imageScale(.large)
-                    .transition(.opacity)
-            }
+            NowPlayingMark(song: song)
         }
         .padding(.vertical, 10)
         .padding(.horizontal, 14)

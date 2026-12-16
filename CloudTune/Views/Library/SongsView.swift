@@ -94,6 +94,7 @@ struct SongsView: View {
                 if !Task.isCancelled {
                     orderedSongs = result
                     orderedSort = sort
+                    CloudDownloads.shared.prepareStreams(for: result)   // first Dropbox songs start quicker
                 }
             }
         }
@@ -147,13 +148,7 @@ struct SongRow: View {
 
             CloudBadge(song: song)
 
-            if isPlaying {
-                Image(systemName: "waveform.circle.fill")
-                    .accessibilityLabel("Now playing")
-                    .foregroundColor(.appAccent)
-                    .imageScale(.large)
-                    .transition(.opacity)
-            }
+            NowPlayingMark(song: song)
         }
         .padding(.vertical, 10)
         .padding(.horizontal, 14)

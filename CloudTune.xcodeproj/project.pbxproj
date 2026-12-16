@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		4A44A2B72E30D5DB00FEEC70 /* .gitignore in Resources */ = {isa = PBXBuildFile; fileRef = 4A44A2B62E30D5D600FEEC70 /* .gitignore */; };
+		4AC0A5010000000000000003 /* AudioStreaming in Frameworks */ = {isa = PBXBuildFile; productRef = 4AC0A5010000000000000002 /* AudioStreaming */; };
 		4AC0DB010000000000000003 /* GRDB in Frameworks */ = {isa = PBXBuildFile; productRef = 4AC0DB010000000000000002 /* GRDB */; };
 /* End PBXBuildFile section */
 
@@ -73,6 +74,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				4AC0DB010000000000000003 /* GRDB in Frameworks */,
+				4AC0A5010000000000000003 /* AudioStreaming in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -136,6 +138,7 @@
 			name = CloudTune;
 			packageProductDependencies = (
 				4AC0DB010000000000000002 /* GRDB */,
+				4AC0A5010000000000000002 /* AudioStreaming */,
 			);
 			productName = CloudTune;
 			productReference = 4A7266212E292F6D00EABE06 /* CloudTune.app */;
@@ -221,6 +224,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				4AC0DB010000000000000001 /* XCRemoteSwiftPackageReference "GRDB" */,
+				4AC0A5010000000000000001 /* XCRemoteSwiftPackageReference "AudioStreaming" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 4A7266222E292F6D00EABE06 /* Products */;
@@ -602,6 +606,14 @@
 /* End XCConfigurationList section */
 
 /* Begin XCRemoteSwiftPackageReference section */
+		4AC0A5010000000000000001 /* XCRemoteSwiftPackageReference "AudioStreaming" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/dimitris-c/AudioStreaming";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.5.0;
+			};
+		};
 		4AC0DB010000000000000001 /* XCRemoteSwiftPackageReference "GRDB" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/groue/GRDB.swift";
@@ -613,6 +625,11 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		4AC0A5010000000000000002 /* AudioStreaming */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 4AC0A5010000000000000001 /* XCRemoteSwiftPackageReference "AudioStreaming" */;
+			productName = AudioStreaming;
+		};
 		4AC0DB010000000000000002 /* GRDB */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 4AC0DB010000000000000001 /* XCRemoteSwiftPackageReference "GRDB" */;

@@ -115,3 +115,50 @@ extension Int64 {
     /// "12.3 MB"
     var formattedFileSize: String { ByteCountFormatter.string(fromByteCount: self, countStyle: .file) }
 }
+
+// MARK: - Loading
+
+/// A short accent arc spinning around a button while a Dropbox song gets ready to play:
+/// it reads as "starting", not as the app hanging.
+struct LoadingRing: View {
+    var lineWidth: CGFloat = 3
+    @State private var spinning = false
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(Color.appAccent.opacity(0.15), lineWidth: lineWidth)   // faint track
+            Circle()
+                .trim(from: 0, to: 0.28)
+                .stroke(Color.appAccent, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .rotationEffect(.degrees(spinning ? 360 : 0))
+                .animation(.linear(duration: 0.75).repeatForever(autoreverses: false), value: spinning)
+        }
+        .onAppear { spinning = true }
+        .accessibilityLabel("Loading")
+    }
+}
+
+/// The "now playing" mark on a song row: a waveform, or a small loading ring while the song starts.
+struct NowPlayingMark: View {
+    let song: Song
+    @EnvironmentObject private var playbackVM: PlaybackViewModel
+
+    var body: some View {
+        if playbackVM.currentSong?.id == song.id {
+            Group {
+                if playbackVM.downloadingSongID == song.id {
+                    LoadingRing(lineWidth: 2.5)
+                        .frame(width: 20, height: 20)
+                        .padding(2)
+                } else {
+                    Image(systemName: "waveform.circle.fill")
+                        .accessibilityLabel("Now playing")
+                        .foregroundColor(.appAccent)
+                        .imageScale(.large)
+                }
+            }
+            .transition(.opacity)
+        }
+    }
+}

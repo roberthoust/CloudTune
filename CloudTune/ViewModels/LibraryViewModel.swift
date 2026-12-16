@@ -841,7 +841,7 @@ final class LibraryViewModel: ObservableObject {
 }
 
 // MARK: - Small utilities
-private extension Array {
+extension Array {
     func chunked(into size: Int) -> [[Element]] {
         guard size > 0 else { return [self] }
         var result: [[Element]] = []

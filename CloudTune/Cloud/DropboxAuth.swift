@@ -136,9 +136,17 @@ actor DropboxTokenStore {
     // MARK: Access token
 
     /// A valid access token, refreshed first if it expires within a minute.
-    func accessToken() async throws -> String {
+    /// - minimumLifetime: refresh first if the token expires sooner than this (seconds).
+    /// Refreshes the token now if it runs out within 15 minutes, so playing a song never has to
+    /// wait for that. Called when the app starts or comes back to the foreground.
+    func warmUp() async {
+        guard tokens != nil else { return }
+        _ = try? await accessToken(minimumLifetime: 15 * 60)
+    }
+
+    func accessToken(minimumLifetime: TimeInterval = 60) async throws -> String {
         guard let current = tokens else { throw DropboxError.notConnected }
-        if current.expiresAt.timeIntervalSinceNow > 60 { return current.accessToken }
+        if current.expiresAt.timeIntervalSinceNow > minimumLifetime { return current.accessToken }
         if let refreshing { return try await refreshing.value.accessToken }
 
         let task = Task { () throws -> DropboxTokens in
