@@ -83,17 +83,25 @@ struct SettingsView: View {
                 Label("Pro unlocked. Thank you!", systemImage: "checkmark.seal.fill")
                     .fontWeight(.medium)
                     .padding(.vertical, 6)
-                    .foregroundStyle(Color("appAccent"))
+                    .foregroundStyle(.tint)
+                    .symbolRenderingMode(.monochrome)
             } else {
                 Button {
                     showPaywall = true
                 } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Label("Unlock CloudTune Pro: \(pro.priceText)", systemImage: "sparkles")
-                            .fontWeight(.semibold)
-                        Text("Equalizer, speed & pitch, and cloud music. One-time purchase.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                    Label {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Unlock CloudTune Pro: \(pro.priceText)")
+                                .fontWeight(.semibold)
+                                .foregroundStyle(.tint)
+                            Text("Equalizer, speed & pitch, and cloud music. One-time purchase.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } icon: {
+                        Image(systemName: "sparkles")
+                            .foregroundStyle(.tint)
+                            .symbolRenderingMode(.monochrome)
                     }
                     .padding(.vertical, 6)
                 }
@@ -105,6 +113,8 @@ struct SettingsView: View {
                 Label("Restore Purchases", systemImage: "arrow.clockwise")
                     .fontWeight(.medium)
                     .padding(.vertical, 6)
+                    .foregroundStyle(.tint)
+                    .symbolRenderingMode(.monochrome)
             }
             .disabled(pro.isPurchasing)
         }
@@ -220,6 +230,7 @@ struct SettingsView: View {
                 Label("Reset Today's Speed/Pitch Trial (\(pro.trialSongsLeft) of \(ProStore.speedPitchTrialSongs) left)",
                       systemImage: "arrow.counterclockwise")
                     .padding(.vertical, 6)
+                    .symbolRenderingMode(.monochrome)
             }
         }
         .headerProminence(.increased)
@@ -229,7 +240,11 @@ struct SettingsView: View {
     private var aboutSection: some View {
         Section(header: sectionHeader("About")) {
             HStack {
-                Label("Version", systemImage: "info.circle")
+                Label {
+                    Text("Version")
+                } icon: {
+                    Image(systemName: "info.circle").foregroundStyle(.tint)
+                }
                 Spacer()
                 Text("\(AppInfo.version) (\(AppInfo.build))")
                     .foregroundStyle(.secondary)
@@ -242,6 +257,18 @@ struct SettingsView: View {
                 Label("Contact Support", systemImage: "envelope")
                     .fontWeight(.medium)
                     .padding(.vertical, 6)
+                    .foregroundStyle(.tint)
+                    .symbolRenderingMode(.monochrome)
+            }
+
+            if let url = AppInfo.supportURL {
+                Link(destination: url) {
+                    Label("Help & FAQ", systemImage: "questionmark.circle")
+                        .fontWeight(.medium)
+                        .padding(.vertical, 6)
+                        .foregroundStyle(.tint)
+                        .symbolRenderingMode(.monochrome)
+                }
             }
 
             if let url = AppInfo.reviewURL {
@@ -249,6 +276,8 @@ struct SettingsView: View {
                     Label("Rate CloudTune", systemImage: "star")
                         .fontWeight(.medium)
                         .padding(.vertical, 6)
+                        .foregroundStyle(.tint)
+                        .symbolRenderingMode(.monochrome)
                 }
             }
 
@@ -257,6 +286,8 @@ struct SettingsView: View {
                     Label("Privacy Policy", systemImage: "hand.raised")
                         .fontWeight(.medium)
                         .padding(.vertical, 6)
+                        .foregroundStyle(.tint)
+                        .symbolRenderingMode(.monochrome)
                 }
             }
 
@@ -264,6 +295,8 @@ struct SettingsView: View {
                 Label("Acknowledgements", systemImage: "heart.text.square")
                     .fontWeight(.medium)
                     .padding(.vertical, 6)
+                    .foregroundStyle(.tint)
+                    .symbolRenderingMode(.monochrome)
             }
         }
         .headerProminence(.increased)

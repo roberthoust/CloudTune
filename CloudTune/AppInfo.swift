@@ -12,8 +12,9 @@ enum AppInfo {
     /// Shown in Settings and on the App Store, and sent to MusicBrainz so they can reach us.
     static let supportEmail = "support@example.com"
 
-    /// Privacy policy page. Set once it's published (launch step 8); the Settings row is hidden until then.
-    static let privacyPolicyURL: URL? = nil
+    /// Public pages (GitHub Pages, from `docs/` on main).
+    static let privacyPolicyURL = URL(string: "https://roberthoust.github.io/CloudTune/privacy/")
+    static let supportURL = URL(string: "https://roberthoust.github.io/CloudTune/support/")
 
     /// The App Store ID (digits from the app's App Store link). Set once the app is live;
     /// the "Rate CloudTune" row is hidden until then.
