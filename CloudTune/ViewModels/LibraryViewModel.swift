@@ -94,6 +94,17 @@ final class LibraryViewModel: ObservableObject {
 
     // MARK: - Launch
 
+    #if DEBUG
+    /// When the process started (for the launch-time log line).
+    nonisolated static let processStart: Date = {
+        var info = kinfo_proc(), size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0 else { return Date() }
+        let t = info.kp_proc.p_starttime
+        return Date(timeIntervalSince1970: Double(t.tv_sec) + Double(t.tv_usec) / 1_000_000)
+    }()
+    #endif
+
     func loadLibraryOnLaunch() async {
         // 1) Restore bookmarks: key (path when added) → where the folder lives now.
         let bookmarks = BookmarkStore.shared
@@ -125,6 +136,9 @@ final class LibraryViewModel: ObservableObject {
         if !stored.isEmpty {
             // 3) Fast start from the database, then drop anything whose file is gone (memory only).
             self.songs = stored
+            #if DEBUG
+            print("⏱ Library: \(stored.count) songs ready \(String(format: "%.2f", Date().timeIntervalSince(Self.processStart)))s after launch")
+            #endif
             ArtworkThumbnails.shared.prewarm(stored.compactMap(\.artworkID))
             scheduleRebuildAlbumBuckets()
             // Dropbox songs whose tags haven't been read (added offline, or by an older version
