@@ -45,6 +45,7 @@ struct MiniPlayerView: View {
                         Image(systemName: "backward.fill")
                             .font(.title3)
                     }
+                    .accessibilityLabel("Previous")
 
                     Button {
                         playbackVM.togglePlayPause()
@@ -54,6 +55,7 @@ struct MiniPlayerView: View {
                             .scaleEffect(playbackVM.isPlaying ? 1.05 : 1.0)
                             .animation(.spring(response: 0.3, dampingFraction: 0.7), value: playbackVM.isPlaying)
                     }
+                    .accessibilityLabel(playbackVM.isPlaying ? "Pause" : "Play")
 
                     Button {
                         playbackVM.skipForward()
@@ -61,6 +63,7 @@ struct MiniPlayerView: View {
                         Image(systemName: "forward.fill")
                             .font(.title3)
                     }
+                    .accessibilityLabel("Next")
                 }
                 .foregroundColor(.appAccent)
             }

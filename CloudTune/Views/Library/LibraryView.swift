@@ -56,6 +56,13 @@ struct LibraryView: View {
                         }
                     }
                 }
+                .safeAreaInset(edge: .top) {
+                    if !libraryVM.unreachableSources.isEmpty {
+                        UnreachableSourcesBanner(keys: libraryVM.unreachableSources,
+                                                 onAddAgain: { showFolderPicker = true },
+                                                 onRemove: { libraryVM.forgetUnreachableSources() })
+                    }
+                }
                 .toolbar {
                     ToolbarItem(placement: .navigationBarTrailing) {
                         Menu {
@@ -144,5 +151,39 @@ struct LibraryNavTile<Destination: View>: View {
         .onTapGesture {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
+    }
+}
+
+/// Shown when folders or songs CloudTune had access to can't be opened any more.
+private struct UnreachableSourcesBanner: View {
+    let keys: [String]
+    let onAddAgain: () -> Void
+    let onRemove: () -> Void
+
+    private var message: String {
+        let names = keys.map { URL(fileURLWithPath: $0).lastPathComponent }
+        let list = names.count <= 2 ? names.map { "“\($0)”" }.joined(separator: " and ")
+                                    : "\(names.count) folders"
+        return "Can't open \(list). It may have been moved, renamed or deleted. Add it again to keep playing its songs."
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(message, systemImage: "exclamationmark.triangle.fill")
+                .font(.subheadline)
+                .symbolRenderingMode(.multicolor)
+            HStack {
+                Button("Add Again", action: onAddAgain)
+                    .buttonStyle(.borderedProminent)
+                Button("Remove", role: .destructive, action: onRemove)
+                    .buttonStyle(.bordered)
+            }
+            .controlSize(.small)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(.horizontal)
+        .padding(.bottom, 6)
     }
 }

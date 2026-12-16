@@ -44,6 +44,7 @@ struct AlbumsView: View {
                         .imageScale(.large)
                         .foregroundColor(Color("appAccent"))
                 }
+                .accessibilityLabel(isGridView ? "Show as list" : "Show as grid")
                 .padding(.trailing, 20)
             }
 

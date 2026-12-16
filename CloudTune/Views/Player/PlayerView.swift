@@ -59,11 +59,11 @@ private struct ArtworkView: View, Equatable {
             .clipShape(RoundedRectangle(cornerRadius: 20))
         }
         .onAppear(perform: decodeIfNeeded)
-        .onChange(of: songKey) { _ in
+        .onChange(of: songKey) {
             decodeToken = UUID()   // invalidate any in-flight decode
             decodeIfNeeded()
         }
-        .onChange(of: artworkData?.count) { _ in
+        .onChange(of: artworkData?.count) {
             decodeToken = UUID()   // invalidate in-flight decode because data changed
             decodeIfNeeded()
         }
@@ -218,9 +218,11 @@ struct PlayerView: View {
 
     private func proLabel(_ text: String, locked: Bool) -> some View {
         HStack(spacing: 4) {
-            if locked { Image(systemName: "lock.fill").imageScale(.small) }
+            if locked { Image(systemName: "lock.fill").imageScale(.small).accessibilityHidden(true) }
             Text(text)
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(locked ? "Requires CloudTune Pro" : "")
         .font(.footnote)
         .foregroundColor(.secondary)
         .padding(.top, -8)
@@ -284,6 +286,9 @@ struct PlayerView: View {
             Spacer(minLength: 40)
         }
         .padding()
+        // The player is one fixed, non-scrolling screen: past the largest standard text size it
+        // overflows and pushes the close button under the status bar, so cap it there.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .background(Color(.systemBackground))     // opaque = cheap
         .ignoresSafeArea(.keyboard)               // avoid relayout during keyboard
         .confirmationDialog("More Actions", isPresented: $showMoreActions, titleVisibility: .visible) {
@@ -334,6 +339,7 @@ struct PlayerView: View {
                     .padding(8)
                     .background(Color(UIColor.secondarySystemBackground), in: Circle())
             }
+            .accessibilityLabel("Close player")
             Spacer()
             Text("Now Playing")
                 .font(.headline)
@@ -345,6 +351,7 @@ struct PlayerView: View {
                     .padding(8)
                     .background(Color(UIColor.secondarySystemBackground), in: Circle())
             }
+            .accessibilityLabel("More actions")
         }
         .padding(.horizontal)
     }
@@ -376,15 +383,18 @@ struct PlayerView: View {
             Button(action: { playbackVM.skipBackward() }) {
                 Image(systemName: "backward.fill").font(.title2)
             }
+            .accessibilityLabel("Previous")
             Button(action: { playbackVM.togglePlayPause() }) {
                 Image(systemName: playbackVM.isPlaying ? "pause.circle.fill" : "play.circle.fill")
                     .resizable()
                     .scaledToFit()
                     .frame(width: 70, height: 70)
             }
+            .accessibilityLabel(playbackVM.isPlaying ? "Pause" : "Play")
             Button(action: { playbackVM.skipForward() }) {
                 Image(systemName: "forward.fill").font(.title2)
             }
+            .accessibilityLabel("Next")
         }
         .padding(.vertical, 8)
     }
@@ -396,6 +406,8 @@ struct PlayerView: View {
                     .font(.title3)
                     .foregroundStyle(playbackVM.isShuffle ? Color("appAccent") : Color.gray.opacity(0.5))
             }
+            .accessibilityLabel("Shuffle")
+            .accessibilityValue(playbackVM.isShuffle ? "On" : "Off")
             Button(action: { playbackVM.toggleRepeatMode() }) {
                 Image(systemName:
                         playbackVM.repeatMode == .repeatAll ? "repeat.circle.fill" :
@@ -405,9 +417,13 @@ struct PlayerView: View {
                 .font(.title3)
                 .foregroundStyle(playbackVM.repeatMode == .off ? Color.gray.opacity(0.5) : Color("appAccent"))
             }
-            Button(action: { activeSheet = .eq }) {
+            .accessibilityLabel("Repeat")
+            .accessibilityValue(playbackVM.repeatMode == .repeatAll ? "All" : playbackVM.repeatMode == .repeatOne ? "One" : "Off")
+            // Same Pro check as the "EQ:" button above.
+            Button(action: { if pro.isPro { activeSheet = .eq } else { paywallReason = .equalizer } }) {
                 Image(systemName: "slider.horizontal.3").font(.title3)
             }
+            .accessibilityLabel(pro.isPro ? "Equalizer" : "Equalizer, requires CloudTune Pro")
         }
         .padding(.top, 4)
     }

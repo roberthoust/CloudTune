@@ -12,6 +12,10 @@ final class LibraryViewModel: ObservableObject {
     /// Changes whenever `songs` does; cheap for views to watch instead of comparing the whole array.
     @Published private(set) var songsVersion = 0
     @Published private(set) var savedFolders: [URL] = []
+    /// Songs imported on their own (Import Songs), not through a folder. Played from where they are.
+    @Published private(set) var importedFiles: [URL] = []
+    /// Folders (or single songs) CloudTune can't open any more, by bookmark key (their original path).
+    @Published private(set) var unreachableSources: [String] = []
     @Published private(set) var playlists: [Playlist] = []
     @Published private(set) var albumMappings: [String: String] = [:]
     @Published private(set) var songMetadataCache: [String: SongMetadata] = [:]
@@ -78,7 +82,7 @@ final class LibraryViewModel: ObservableObject {
         return docs.components(separatedBy: "/Application/").last?.components(separatedBy: "/").first ?? "unknown"
     }
 
-    private func extractContainerID(from path: String) -> String? {
+    nonisolated private static func extractContainerID(from path: String) -> String? {
         return path.components(separatedBy: "/Application/").last?.components(separatedBy: "/").first
     }
 
@@ -88,10 +92,13 @@ final class LibraryViewModel: ObservableObject {
         // 1) Restore bookmarks: key (path when added) → where the folder lives now.
         let bookmarks = BookmarkStore.shared
         let restored = bookmarks.restoredFolders()
-        let uniqueFolders = Dictionary(grouping: restored.values, by: { $0.standardizedFileURL.path })
+        let uniqueFolders = Dictionary(grouping: restored.values.filter { !Self.isSongFile($0) },
+                                       by: { $0.standardizedFileURL.path })
             .compactMapValues { $0.first }
             .values
         savedFolders = Array(uniqueFolders)
+        importedFiles = restored.values.filter(Self.isSongFile)
+        unreachableSources = bookmarks.unresolvedKeys
         cleanUpLegacySidecarsOnce()
 
         // 2) Load from the database (importing the old JSON files the first time).
@@ -118,12 +125,18 @@ final class LibraryViewModel: ObservableObject {
         } else {
             // 4) Nothing stored yet: scan the restored folders.
             var loaded: [Song] = []
-            var lookups: [(items: [OnlineLookup], folder: URL)] = []
+            var lookups: [(items: [OnlineLookup], folder: URL?)] = []
             for (key, folder) in restored {
                 db.saveFolder(key: key, url: folder)
-                let result = await loadAndEnrichSongs(from: folder)
-                loaded.append(contentsOf: result.songs)
-                lookups.append((result.needsLookup, folder))
+                if Self.isSongFile(folder) {
+                    let scan = await SongLoader.scanFiles([folder])
+                    for s in scan.songs { loaded.append(await enrich(song: s)) }
+                    lookups.append((scan.needsLookup, nil))
+                } else {
+                    let result = await loadAndEnrichSongs(from: folder)
+                    loaded.append(contentsOf: result.songs)
+                    lookups.append((result.needsLookup, folder))
+                }
             }
             self.songs = loaded
             scheduleRebuildAlbumBuckets()
@@ -175,12 +188,82 @@ final class LibraryViewModel: ObservableObject {
 
     /// Import a folder: songs appear as soon as their tags are read; songs with
     /// incomplete tags are then looked up online in the background and updated in place.
-    func importAndEnrich(_ folderURL: URL) async {
+    /// Forget folders/songs that can't be opened any more (their files aren't touched).
+    func forgetUnreachableSources() {
+        for key in unreachableSources {
+            songs.removeAll { s in
+                let path = BookmarkStore.normalizePath(s.url.path)
+                return path == key || path.hasPrefix(key + "/")
+            }
+            db.deleteFolder(key: key)                     // also deletes its songs
+            BookmarkStore.shared.removeBookmark(forFolderPath: key)
+            albumMappings.removeValue(forKey: key)
+        }
+        AlbumMappingStore.save(albumMappings)
+        unreachableSources = []
+        scheduleRebuildAlbumBuckets()
+    }
+
+    /// Returns how many songs the folder had (0: nothing playable directly inside it).
+    @discardableResult
+    func importAndEnrich(_ folderURL: URL) async -> Int {
+        // Re-adding a folder that couldn't be opened clears its warning.
+        unreachableSources.removeAll { $0 == BookmarkStore.shared.key(forFolder: folderURL) }
         let result = await loadAndEnrichSongs(from: folderURL)
-        guard !result.songs.isEmpty else { return }
+        guard !result.songs.isEmpty else { return 0 }
         await appendSongs(result.songs, from: folderURL)
         BookmarkStore.shared.saveBookmark(forFolder: folderURL)
         startOnlineLookups(result.needsLookup, in: folderURL)
+        return result.songs.count
+    }
+
+    /// Import songs the user picked one by one. Nothing is copied: like folders, CloudTune keeps
+    /// permission to open each file where it is and plays it from there. Returns how many were added.
+    @discardableResult
+    func importFiles(_ urls: [URL]) async -> Int {
+        let inLibrary = Set(songs.map { BookmarkStore.normalizePath($0.url.path) })
+        let picked = urls.filter { Self.isSongFile($0) && !inLibrary.contains(BookmarkStore.normalizePath($0.path)) }
+        guard !picked.isEmpty else { return 0 }
+
+        // Picked files are readable only while their access is open: open it to save the
+        // bookmark and read the tags, then close it (playback reopens it from the bookmark).
+        let opened = picked.filter { $0.startAccessingSecurityScopedResource() }
+        defer { opened.forEach { $0.stopAccessingSecurityScopedResource() } }
+        for url in picked {
+            BookmarkStore.shared.saveBookmark(forFolder: url)
+            db.saveFolder(key: BookmarkStore.shared.key(forFolder: url), url: url)
+        }
+
+        let scan = await SongLoader.scanFiles(picked)
+        var added: [Song] = []
+        for s in scan.songs { added.append(await enrich(song: s)) }
+        importedFiles.append(contentsOf: picked)
+
+        songs.append(contentsOf: added)
+        ArtworkThumbnails.shared.prewarm(added.compactMap(\.artworkID))
+        db.saveSongs(added)
+        scheduleRebuildAlbumBuckets()
+        startOnlineLookups(scan.needsLookup, in: nil)
+        return added.count
+    }
+
+    /// Remove a song that was imported on its own (the file itself is untouched).
+    func removeImportedFile(_ url: URL) {
+        let target = BookmarkStore.normalizePath(url.path)
+        let removed = songs.filter { BookmarkStore.normalizePath($0.url.path) == target }
+        songs.removeAll { BookmarkStore.normalizePath($0.url.path) == target }
+        for s in removed { songMetadataCache.removeValue(forKey: s.id) }
+        importedFiles.removeAll { BookmarkStore.normalizePath($0.path) == target }
+
+        db.deleteSongs(ids: removed.map(\.id))
+        db.deleteFolder(key: BookmarkStore.shared.key(forFolder: url))
+        BookmarkStore.shared.removeBookmark(forFolderPath: url.path)
+        scheduleRebuildAlbumBuckets()
+    }
+
+    /// A bookmarked audio file (imported on its own) rather than a folder.
+    nonisolated static func isSongFile(_ url: URL) -> Bool {
+        !url.hasDirectoryPath && SongLoader.allowedExtensions.contains(url.pathExtension.lowercased())
     }
 
     typealias OnlineLookup = (raw: Song, shown: Song)
@@ -205,7 +288,8 @@ final class LibraryViewModel: ObservableObject {
 
     /// Slow, online part of import. Runs one song at a time (MusicBrainz allows ~1 request/sec)
     /// and updates each song in the library as its result arrives.
-    private func startOnlineLookups(_ items: [OnlineLookup], in folderURL: URL) {
+    /// - folderURL: the imported folder, so its album name can be re-picked afterwards; nil for single songs.
+    private func startOnlineLookups(_ items: [OnlineLookup], in folderURL: URL?) {
         guard !items.isEmpty else { startAlbumLookups(); return }
         Task { [weak self] in
             var found: [Song] = []
@@ -216,7 +300,7 @@ final class LibraryViewModel: ObservableObject {
                 found.append(cleaned)
                 self.applyLookup(cleaned)
             }
-            self?.refreshAlbumName(for: folderURL, using: found)
+            if let folderURL { self?.refreshAlbumName(for: folderURL, using: found) }
             self?.startAlbumLookups()
         }
     }
@@ -333,8 +417,8 @@ final class LibraryViewModel: ObservableObject {
         let meta = await SongMetadataManager.shared.enrichMetadata(for: song)
         songMetadataCache[song.id] = meta
 
-        let cleanArtist = !(meta.artist ?? "").isEmpty ? meta.artist : song.artist
-        let cleanAlbum  = !(meta.album  ?? "").isEmpty ? meta.album  : song.album
+        let cleanArtist = !meta.artist.isEmpty ? meta.artist : song.artist
+        let cleanAlbum  = !meta.album.isEmpty  ? meta.album  : song.album
         let cleanGenre  = meta.genre?.isEmpty == false ? meta.genre : song.genre
         let cleanYear   = meta.year ?? song.year
         let cleanTrack  = meta.trackNumber ?? song.trackNumber
@@ -421,48 +505,33 @@ final class LibraryViewModel: ObservableObject {
     /// OR whose URL belongs to a different app container.
     @discardableResult
     func pruneMissingFiles(updateDisk: Bool = true) async -> Int {
-        let fm = FileManager.default
         let snapshot = songs
         let myContainer = currentContainerID()
 
-        func isForeignContainer(_ path: String) -> Bool {
-            guard let id = extractContainerID(from: path) else { return false }
-            return !id.isEmpty && id != myContainer
-        }
-
-        return await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                var kept: [Song] = []
-                var removedIDs = Set<Song.ID>()
-                var removedURLs: [URL] = []
-
-                for s in snapshot {
-                    let url = s.url.standardizedFileURL
-                    let path = url.path
-                    if isForeignContainer(path) || !fm.fileExists(atPath: path) {
-                        removedIDs.insert(s.id)
-                        removedURLs.append(url)
-                    } else {
-                        kept.append(s)
-                    }
-                }
-
-                // Drop metadata cache for removed IDs
-                var newCache = self.songMetadataCache
-                for rid in removedIDs { newCache.removeValue(forKey: rid) }
-
-                // Optionally tidy sidecars (artwork/janitor)
-                for u in removedURLs { self.deleteSidecarsIfPresent(for: u, fm: fm) }
-
-                DispatchQueue.main.async {
-                    self.songs = kept
-                    self.songMetadataCache = newCache
-                    self.scheduleRebuildAlbumBuckets()
-                    if updateDisk { self.db.deleteSongs(ids: Array(removedIDs)) }
-                    continuation.resume(returning: removedIDs.count)
+        // File checks run off the main thread; the library itself is only changed on the main actor.
+        let removed: [(id: Song.ID, url: URL)] = await Task.detached(priority: .utility) {
+            let fm = FileManager.default
+            var missing: [(id: Song.ID, url: URL)] = []
+            for s in snapshot {
+                let url = s.url.standardizedFileURL
+                let container = Self.extractContainerID(from: url.path)
+                let isForeign = container.map { !$0.isEmpty && $0 != myContainer } ?? false
+                if isForeign || !fm.fileExists(atPath: url.path) {
+                    missing.append((s.id, url))
                 }
             }
-        }
+            for item in missing { LegacySidecars.remove(for: item.url, fileManager: fm) }
+            return missing
+        }.value
+
+        guard !removed.isEmpty else { return 0 }
+        // Remove by ID, so songs imported while this ran are kept.
+        let removedIDs = Set(removed.map(\.id))
+        songs.removeAll { removedIDs.contains($0.id) }
+        for id in removedIDs { songMetadataCache.removeValue(forKey: id) }
+        scheduleRebuildAlbumBuckets()
+        if updateDisk { db.deleteSongs(ids: Array(removedIDs)) }
+        return removedIDs.count
     }
 
     /// Also useful if an entire album is “ghosted”: removes any album group with zero existing files.

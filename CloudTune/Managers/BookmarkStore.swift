@@ -112,6 +112,9 @@ final class BookmarkStore {
     private func bookmarkedParentFolder(for fileURL: URL) -> URL? {
         let filePath = Self.normalizePath(fileURL.path)
 
+        // 0) The file itself (a song imported on its own, not through a folder)
+        if let file = resolveFolderURL(fromStoredPath: filePath) { return file }
+
         // 1) Exact parent
         let parent = URL(fileURLWithPath: filePath).deletingLastPathComponent().path
         if let exact = resolveFolderURL(fromStoredPath: parent) { return exact }
@@ -134,11 +137,17 @@ final class BookmarkStore {
     /// The two differ after iOS moves the app's data folder (reinstall / update).
     func restoredFolders() -> [String: URL] {
         var result: [String: URL] = [:]
+        var failed: [String] = []
         for key in bookmarks.keys {
-            if let url = resolveFolderURL(fromStoredPath: key) { result[key] = url }
+            if let url = resolveFolderURL(fromStoredPath: key) { result[key] = url } else { failed.append(key) }
         }
+        unresolvedKeys = failed.sorted()
         return result
     }
+
+    /// Keys whose bookmark couldn't be resolved in the last `restoredFolders()`:
+    /// the folder or song was moved, renamed or deleted, or access was revoked.
+    private(set) var unresolvedKeys: [String] = []
 
     /// All bookmark keys, resolvable or not.
     var allKeys: [String] { Array(bookmarks.keys) }

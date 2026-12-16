@@ -46,6 +46,7 @@ struct SongsView: View {
                             .overlay(Circle().stroke(Color.appAccent, lineWidth: 1.5))
                             .shadow(color: Color.appAccent.opacity(0.3), radius: 4, x: 0, y: 2)
                     }
+                    .accessibilityLabel("Sort")
                 }
                 .padding(.horizontal)
 
@@ -137,7 +138,7 @@ struct SongRow: View {
                     .font(.subheadline)
                     .foregroundColor(.primary)
                     .lineLimit(2)
-                Text(metadata.artist ?? "Unknown Artist")
+                Text(metadata.artist.isEmpty ? "Unknown Artist" : metadata.artist)
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .lineLimit(1)
@@ -147,6 +148,7 @@ struct SongRow: View {
 
             if isPlaying {
                 Image(systemName: "waveform.circle.fill")
+                    .accessibilityLabel("Now playing")
                     .foregroundColor(.appAccent)
                     .imageScale(.large)
                     .transition(.opacity)

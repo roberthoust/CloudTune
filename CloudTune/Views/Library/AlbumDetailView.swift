@@ -76,7 +76,7 @@ private struct AlbumSongRow: View {
                     .font(.subheadline)
                     .foregroundColor(.primary)
                     .lineLimit(2)
-                Text(metadata.artist ?? "Unknown Artist")
+                Text(metadata.artist.isEmpty ? "Unknown Artist" : metadata.artist)
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .lineLimit(1)
@@ -86,6 +86,7 @@ private struct AlbumSongRow: View {
 
             if isCurrent {
                 Image(systemName: "waveform.circle.fill")
+                    .accessibilityLabel("Now playing")
                     .foregroundColor(Color("appAccent"))
                     .imageScale(.large)
                     .transition(.opacity)
@@ -203,6 +204,7 @@ struct AlbumDetailView: View {
                         .overlay(Circle().stroke(Color("appAccent"), lineWidth: 1.5))
                         .shadow(color: Color("appAccent").opacity(0.25), radius: 4, x: 0, y: 2)
                 }
+                .accessibilityLabel("Sort")
                 .tint(Color("appAccent"))
             }
             .padding(.horizontal)

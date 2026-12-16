@@ -42,6 +42,16 @@ struct SearchView: View {
                     .padding(.horizontal)
                     .padding(.bottom, 100)
                 }
+                .overlay {
+                    if results.isEmpty {
+                        if libraryVM.songs.isEmpty {
+                            ContentUnavailableView("No Music Yet", systemImage: "music.note",
+                                                   description: Text("Add a folder in the Library tab, then search your songs here."))
+                        } else if !searchText.isEmpty {
+                            ContentUnavailableView.search(text: searchText)
+                        }
+                    }
+                }
 
                 Spacer(minLength: 0)
             }

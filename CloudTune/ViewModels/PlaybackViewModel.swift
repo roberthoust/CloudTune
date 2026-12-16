@@ -273,7 +273,7 @@ class PlaybackViewModel: NSObject, ObservableObject {
                Title:  \(s.title)
                Artist: \(s.artist)
                Album:  \(s.album)
-               Track#: \(s.trackNumber ?? 0)  •  Duration: \(String(format: "%.1f sec", s.duration))
+               Track#: \(s.trackNumber)  •  Duration: \(String(format: "%.1f sec", s.duration))
             """)
         }
         
