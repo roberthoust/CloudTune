@@ -16,7 +16,7 @@ enum PaywallReason: String, Identifiable {
         switch self {
         case .equalizer: return "The equalizer is part of CloudTune Pro."
         case .speedPitch: return "You've used today's \(ProStore.speedPitchTrialSongs) free speed & pitch songs. More tomorrow, or go unlimited with Pro."
-        case .cloud: return "Cloud music is part of CloudTune Pro."
+        case .cloud: return "Playing music from Dropbox is part of CloudTune Pro."
         case .settings: return nil
         }
     }
@@ -97,8 +97,8 @@ struct PaywallView: View {
                     "Shape your sound with presets or your own curve.")
             feature("dial.medium", "Speed & pitch",
                     "Slowed, sped up or pitched: any song you own, in real time.")
-            feature("icloud.and.arrow.down", "Cloud music",
-                    "Play your music from Dropbox. Coming soon, included with Pro.")
+            feature("icloud.and.arrow.down", "Dropbox",
+                    "Play your music straight from Dropbox, and keep it for offline listening.")
             feature("heart", "Support an indie developer",
                     "Pro keeps CloudTune ad-free and improving.")
         }

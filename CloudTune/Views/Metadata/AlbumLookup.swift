@@ -64,7 +64,10 @@ enum AlbumLookup {
                     || hasBadArtist($0, album: album)
             }
             guard needsMore else { return nil }
-            return Group(album: album, artist: albumArtist(of: songs, album: album),
+            // Without an artist, a title-only search too easily finds the wrong album.
+            let artist = albumArtist(of: songs, album: album)
+            guard !artist.isEmpty else { return nil }
+            return Group(album: album, artist: artist,
                          songIDs: songs.map(\.id), needsCover: needsCover)
         }
         .sorted { $0.album.localizedStandardCompare($1.album) == .orderedAscending }

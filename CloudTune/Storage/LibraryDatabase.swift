@@ -211,9 +211,22 @@ final class LibraryDatabase {
             externalURL = song.externalURL; tags = song.tags
             self.folderID = folderID; self.relativePath = relativePath
             localPath = song.url.path
+            if let cloud = song.cloud {
+                // Cloud songs: folder = the cloud folder they were added with, path = their cloud path.
+                source = cloud.provider; remoteID = cloud.fileID
+                self.folderID = cloud.folderKey; self.relativePath = cloud.path
+                localPath = nil; downloadState = "none"
+            }
         }
 
         func song(folderURLs: [String: URL]) -> Song {
+            if source != "local", let remoteID, let relativePath {
+                let cloud = CloudFile(provider: source, fileID: remoteID, path: relativePath, folderKey: folderID ?? "")
+                return Song(id: id, title: title, artist: artist, album: album, duration: duration, url: cloud.localURL,
+                            artworkID: artworkID, musicBrainzReleaseID: musicBrainzReleaseID,
+                            genre: genre, year: year, trackNumber: trackNumber, discNumber: discNumber,
+                            externalURL: externalURL, tags: tags, cloud: cloud)
+            }
             let url: URL
             if let folderID, let base = folderURLs[folderID], let relativePath {
                 // An empty relative path means the source is the song file itself (imported on its own).
@@ -258,6 +271,23 @@ final class LibraryDatabase {
                     try FolderRecord(id: key, name: url.lastPathComponent).insert(db)
                 }
             }
+        }
+    }
+
+    /// A folder added from a cloud service. `path` is its display path there.
+    func saveCloudFolder(_ folder: CloudFolder) {
+        writeQueue.async { [self] in
+            write("saveCloudFolder") { db in
+                try FolderRecord(id: folder.key, name: folder.name, source: folder.provider, remoteID: folder.path).save(db)
+            }
+        }
+    }
+
+    /// Cloud folders in the library, oldest first. Blocking; call off the main thread.
+    func fetchCloudFolders() -> [CloudFolder] {
+        readAfterWrites("fetchCloudFolders") { db in
+            try FolderRecord.filter(Column("source") != "local").order(Column("addedAt")).fetchAll(db)
+                .map { CloudFolder(key: $0.id, name: $0.name, provider: $0.source, path: $0.remoteID ?? "") }
         }
     }
 
@@ -353,6 +383,7 @@ final class LibraryDatabase {
 
     /// Splits a song's URL into (folder, path inside folder) using the folders we know about.
     private func record(for song: Song) -> SongRecord {
+        if song.cloud != nil { return SongRecord(song: song, folderID: nil, relativePath: nil) }
         let path = BookmarkStore.normalizePath(song.url.path)
         let match = folderLocations
             .map { (key: $0.key, base: BookmarkStore.normalizePath($0.value.path)) }

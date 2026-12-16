@@ -16,7 +16,7 @@ import StoreKit
 final class ProStore: ObservableObject {
     static let productID = "com.robb.CloudTune.pro"
     /// How many different songs a day free users can play with custom speed/pitch.
-    static let speedPitchTrialSongs = 3
+    nonisolated static let speedPitchTrialSongs = 3
 
     @Published private(set) var isPro: Bool
     @Published private(set) var product: Product?

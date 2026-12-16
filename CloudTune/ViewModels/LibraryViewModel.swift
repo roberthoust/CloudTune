@@ -14,6 +14,8 @@ final class LibraryViewModel: ObservableObject {
     @Published private(set) var savedFolders: [URL] = []
     /// Songs imported on their own (Import Songs), not through a folder. Played from where they are.
     @Published private(set) var importedFiles: [URL] = []
+    /// Folders added from cloud services (Dropbox).
+    @Published private(set) var cloudFolders: [CloudFolder] = []
     /// Folders (or single songs) CloudTune can't open any more, by bookmark key (their original path).
     @Published private(set) var unreachableSources: [String] = []
     @Published private(set) var playlists: [Playlist] = []
@@ -71,6 +73,7 @@ final class LibraryViewModel: ObservableObject {
 
     init() {
         albumMappings = AlbumMappingStore.load()
+        CloudDownloads.shared.onDownloaded = { [weak self] song in await self?.readCloudTags(for: song) }
 
         Task { await loadLibraryOnLaunch() }
     }
@@ -113,6 +116,7 @@ final class LibraryViewModel: ObservableObject {
                                         bookmarkKeys: allKeys)
             return db.fetchSongs()
         }.value
+        cloudFolders = await Task.detached { db.fetchCloudFolders() }.value
 
         if !stored.isEmpty {
             // 3) Fast start from the database, then drop anything whose file is gone (memory only).
@@ -188,6 +192,71 @@ final class LibraryViewModel: ObservableObject {
 
     /// Import a folder: songs appear as soon as their tags are read; songs with
     /// incomplete tags are then looked up online in the background and updated in place.
+    // MARK: - Cloud folders (Dropbox)
+
+    /// Adds a Dropbox folder's songs (those directly inside it, like local folders). Nothing is
+    /// downloaded yet: songs download when played, then their tags are read. Returns how many were added.
+    @discardableResult
+    func addDropboxFolder(_ folder: DropboxEntry, files: [DropboxEntry]) -> Int {
+        guard let path = folder.pathDisplay ?? folder.pathLower else { return 0 }
+        let key = CloudFile.dropboxFolderKey(path: folder.pathLower ?? path)
+        let cloudFolder = CloudFolder(key: key, name: folder.name.isEmpty ? "Dropbox" : folder.name,
+                                      provider: "dropbox", path: path)
+
+        let existing = Set(songs.map(\.id))
+        let added: [Song] = files.filter(\.isAudio).compactMap { file in
+            let id = "dropbox:\(file.id)"
+            guard !existing.contains(id), let filePath = file.pathDisplay ?? file.pathLower else { return nil }
+            let cloud = CloudFile(provider: "dropbox", fileID: file.id, path: filePath, folderKey: key)
+            // Until it's downloaded, all we know is the file name and folder.
+            let stem = (file.name as NSString).deletingPathExtension
+            return Song(id: id, title: SongTitle.cleaned(stem, artist: "", trackNumber: 0),
+                        artist: "", album: cloudFolder.name, duration: 0, url: cloud.localURL,
+                        artworkID: SongLoader.defaultCoverArtworkID, cloud: cloud)
+        }
+
+        if !cloudFolders.contains(cloudFolder) { cloudFolders.append(cloudFolder) }
+        db.saveCloudFolder(cloudFolder)
+        guard !added.isEmpty else { return 0 }
+        songs.append(contentsOf: added)
+        db.saveSongs(added)
+        scheduleRebuildAlbumBuckets()
+        return added.count
+    }
+
+    /// Removes a cloud folder and its songs from the library, and deletes their downloaded copies.
+    /// Nothing in the cloud is touched.
+    func removeCloudFolder(_ folder: CloudFolder) {
+        let removed = songs.filter { $0.cloud?.folderKey == folder.key }
+        CloudDownloads.shared.removeDownloads(for: removed)
+        let ids = Set(removed.map(\.id))
+        songs.removeAll { ids.contains($0.id) }
+        for id in ids { songMetadataCache.removeValue(forKey: id) }
+        cloudFolders.removeAll { $0.key == folder.key }
+        db.deleteFolder(key: folder.key)
+        scheduleRebuildAlbumBuckets()
+    }
+
+    /// After a cloud song downloads: fill in what its tags know (title, artist, album, cover,
+    /// length), then let the album lookup fill the rest.
+    func readCloudTags(for song: Song) async {
+        let tags = await FileTags.read(song.url)
+        guard let i = songs.firstIndex(where: { $0.id == song.id }) else { return }
+        var s = songs[i]
+        if let artist = tags.artist { s.artist = artist }
+        if let title = tags.title { s.title = SongTitle.cleaned(title, artist: s.artist, trackNumber: s.trackNumber) }
+        if let album = tags.album { s.album = album }
+        if let duration = tags.duration { s.duration = duration }
+        if let art = tags.artwork {
+            s.artworkID = await Task.detached { ArtworkStore.shared.save(art) }.value
+        }
+        guard s != songs[i] else { return }
+        songs[i] = s
+        db.saveSongs([s])
+        scheduleRebuildAlbumBuckets()
+        startAlbumLookups()
+    }
+
     /// Forget folders/songs that can't be opened any more (their files aren't touched).
     func forgetUnreachableSources() {
         for key in unreachableSources {
@@ -505,7 +574,7 @@ final class LibraryViewModel: ObservableObject {
     /// OR whose URL belongs to a different app container.
     @discardableResult
     func pruneMissingFiles(updateDisk: Bool = true) async -> Int {
-        let snapshot = songs
+        let snapshot = songs.filter { $0.cloud == nil }   // cloud songs live in the cloud until downloaded
         let myContainer = currentContainerID()
 
         // File checks run off the main thread; the library itself is only changed on the main actor.
@@ -538,7 +607,7 @@ final class LibraryViewModel: ObservableObject {
     func forceRemoveStaleAlbums() async {
         // Group by album; if all songs in a group are missing, remove all of them.
         let fm = FileManager.default
-        let grouped = Dictionary(grouping: songs, by: \.album)
+        let grouped = Dictionary(grouping: songs.filter { $0.cloud == nil }, by: \.album)
 
         var idsToRemove = Set<Song.ID>()
         for (_, group) in grouped {

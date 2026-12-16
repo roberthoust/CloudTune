@@ -7,6 +7,9 @@ struct SettingsView: View {
     @State private var showFolderPicker = false
     @State private var showPaywall = false
     @State private var showEmailCopied = false
+    @State private var showDropbox = false
+    @State private var confirmDisconnect = false
+    @ObservedObject private var dropbox = DropboxAccount.shared
     @Environment(\.openURL) private var openURL
     @State private var showSongPicker = false
     @AppStorage("selectedColorScheme") private var selectedColorScheme: String = "system"
@@ -16,6 +19,7 @@ struct SettingsView: View {
             List {
                 proSection
                 importedFoldersSection
+                dropboxSection
                 libraryMaintenanceSection
                 appearanceSection
                 aboutSection
@@ -36,6 +40,12 @@ struct SettingsView: View {
                 Text(pro.message ?? "")
             }
             .folderImporter(isPresented: $showFolderPicker)
+            .sheet(isPresented: $showDropbox) { DropboxSheet() }
+            .confirmationDialog("Disconnect Dropbox?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
+                Button("Disconnect", role: .destructive) { Task { await dropbox.disconnect() } }
+            } message: {
+                Text("Dropbox songs stay in your library and downloaded ones keep playing. Others can't download until you connect again.")
+            }
             .fileImporter(
                 isPresented: $showSongPicker,
                 allowedContentTypes: [.audio],   // MP3, FLAC, M4A, WAV, AIFF, …
@@ -152,6 +162,37 @@ struct SettingsView: View {
                     .symbolRenderingMode(.monochrome)
             }
             .tint(Color("appAccent"))
+        }
+        .headerProminence(.increased)
+    }
+
+    private var dropboxSection: some View {
+        Section(header: sectionHeader("Dropbox")) {
+            Button {
+                if pro.isPro { showDropbox = true } else { showPaywall = true }
+            } label: {
+                Label {
+                    Text(dropbox.isConnected ? "Add a Dropbox Folder" : "Connect Dropbox")
+                } icon: {
+                    Image(systemName: pro.isPro ? "icloud.and.arrow.down" : "lock.fill")
+                }
+                .fontWeight(.medium)
+                .padding(.vertical, 6)
+                .foregroundStyle(.tint)
+                .symbolRenderingMode(.monochrome)
+            }
+            .accessibilityHint(pro.isPro ? "" : "Requires CloudTune Pro")
+
+            if dropbox.isConnected {
+                Button(role: .destructive) {
+                    confirmDisconnect = true
+                } label: {
+                    Label("Disconnect Dropbox", systemImage: "xmark.icloud")
+                        .fontWeight(.medium)
+                        .padding(.vertical, 6)
+                        .symbolRenderingMode(.monochrome)
+                }
+            }
         }
         .headerProminence(.increased)
     }
@@ -357,6 +398,26 @@ struct ImportManagerView: View {
                         .onDelete { offsets in
                             for url in offsets.map({ libraryVM.importedFiles[$0] }) {
                                 libraryVM.removeImportedFile(url)
+                            }
+                        }
+                    }
+                }
+
+                if !libraryVM.cloudFolders.isEmpty {
+                    Section(header: Text("Dropbox Folders").font(.headline).foregroundColor(Color("appAccent")),
+                            footer: Text("Removing a folder removes its songs and their downloads from CloudTune. Nothing in Dropbox changes.")) {
+                        ForEach(libraryVM.cloudFolders) { folder in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(folder.name)
+                                Text(folder.path.isEmpty ? "Dropbox" : folder.path)
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .onDelete { offsets in
+                            for folder in offsets.map({ libraryVM.cloudFolders[$0] }) {
+                                libraryVM.removeCloudFolder(folder)
                             }
                         }
                     }

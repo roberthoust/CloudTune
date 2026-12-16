@@ -105,6 +105,7 @@ struct SongRow: View {
     let song: Song
     @EnvironmentObject var libraryVM: LibraryViewModel
     @EnvironmentObject var playbackVM: PlaybackViewModel
+    @ObservedObject private var downloads = CloudDownloads.shared
 
     private let artSide: CGFloat = 60
 
@@ -138,13 +139,23 @@ struct SongRow: View {
                     .font(.subheadline)
                     .foregroundColor(.primary)
                     .lineLimit(2)
-                Text(metadata.artist.isEmpty ? "Unknown Artist" : metadata.artist)
+                Text(metadata.artist.isEmpty ? (song.cloud != nil ? "Dropbox" : "Unknown Artist") : metadata.artist)
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .lineLimit(1)
             }
 
             Spacer()
+
+            if let cloud = song.cloud {
+                if downloads.isDownloading(song.id) {
+                    ProgressView().accessibilityLabel("Downloading")
+                } else if !cloud.isDownloaded {
+                    Image(systemName: "icloud")
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("In Dropbox, downloads when played")
+                }
+            }
 
             if isPlaying {
                 Image(systemName: "waveform.circle.fill")

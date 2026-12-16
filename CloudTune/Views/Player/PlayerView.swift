@@ -385,12 +385,21 @@ struct PlayerView: View {
             }
             .accessibilityLabel("Previous")
             Button(action: { playbackVM.togglePlayPause() }) {
-                Image(systemName: playbackVM.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 70, height: 70)
+                if playbackVM.downloadingSongID != nil {
+                    // Cloud song downloading before it can play.
+                    ProgressView()
+                        .controlSize(.large)
+                        .frame(width: 70, height: 70)
+                        .background(Circle().fill(Color("appAccent").opacity(0.15)))
+                } else {
+                    Image(systemName: playbackVM.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 70, height: 70)
+                }
             }
-            .accessibilityLabel(playbackVM.isPlaying ? "Pause" : "Play")
+            .accessibilityLabel(playbackVM.downloadingSongID != nil ? "Downloading from Dropbox"
+                                : playbackVM.isPlaying ? "Pause" : "Play")
             Button(action: { playbackVM.skipForward() }) {
                 Image(systemName: "forward.fill").font(.title2)
             }
