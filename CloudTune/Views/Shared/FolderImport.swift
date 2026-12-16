@@ -33,7 +33,7 @@ private struct FolderImportModifier: ViewModifier {
                                                           set: { if !$0 { emptyFolderName = nil } })) {
                 Button("OK") {}
             } message: {
-                Text("“\(emptyFolderName ?? "")” has no MP3, FLAC, M4A, WAV or AIFF files directly inside it. Songs in subfolders aren't included yet, so pick the folder that holds the songs (for example, one album folder).")
+                Text("“\(emptyFolderName ?? "")” and its subfolders have no MP3, FLAC, M4A, WAV or AIFF files.")
             }
     }
 }

@@ -73,7 +73,7 @@ actor SongMetadataManager {
             artwork: nil // never read; avoids loading image bytes for every song
         )
 
-        await updateMetadata(for: song.id, with: enriched)
+        updateMetadata(for: song.id, with: enriched)
         return enriched
     }
 

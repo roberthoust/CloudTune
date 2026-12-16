@@ -343,7 +343,7 @@ final class LibraryViewModel: ObservableObject {
             }
             db.deleteFolder(key: key)                     // also deletes its songs
             BookmarkStore.shared.removeBookmark(forFolderPath: key)
-            albumMappings.removeValue(forKey: key)
+            albumMappings = albumMappings.filter { $0.key != key && !$0.key.hasPrefix(key + "/") }
         }
         AlbumMappingStore.save(albumMappings)
         unreachableSources = []
@@ -518,13 +518,25 @@ final class LibraryViewModel: ObservableObject {
         cleaned.reserveCapacity(scan.songs.count)
         for s in scan.songs { cleaned.append(await enrich(song: s)) }
 
-        // Pick a final album display name and persist mapping for this folder
-        let finalAlbumName = resolveFinalAlbumName(from: cleaned, folderURL: folderURL)
-        albumMappings[folderURL.path] = finalAlbumName
+        // Pick an album name per folder (the picked folder and each subfolder with songs, e.g.
+        // Artist/Album/…), save it, and rewrite the songs' album so grouping is stable.
+        var named: [Song] = []
+        named.reserveCapacity(cleaned.count)
+        for (dir, group) in Self.groupedByFolder(cleaned) {
+            let name = resolveFinalAlbumName(from: group, folderURL: dir)
+            albumMappings[dir.path] = name
+            named.append(contentsOf: renameSongs(group, withAlbumName: name))
+        }
         AlbumMappingStore.save(albumMappings)
+        let order = Dictionary(uniqueKeysWithValues: cleaned.enumerated().map { ($1.id, $0) })
+        named.sort { (order[$0.id] ?? 0) < (order[$1.id] ?? 0) }
+        return (named, scan.needsLookup)
+    }
 
-        // Rewrite album field so grouping is stable
-        return (renameSongs(cleaned, withAlbumName: finalAlbumName), scan.needsLookup)
+    /// Songs grouped by the folder that directly holds them.
+    nonisolated static func groupedByFolder(_ songs: [Song]) -> [(URL, [Song])] {
+        Dictionary(grouping: songs) { $0.url.deletingLastPathComponent().standardizedFileURL }
+            .map { ($0.key, $0.value) }
     }
 
     /// Slow, online part of import. Runs one song at a time (MusicBrainz allows ~1 request/sec)
@@ -631,11 +643,20 @@ final class LibraryViewModel: ObservableObject {
         scheduleRebuildAlbumBuckets()
     }
 
-    /// After all lookups for a folder finish, re-pick the album name now that online results are in.
+    /// After all lookups for a folder finish, re-pick the album names (the folder's and each
+    /// subfolder's) now that online results are in.
     private func refreshAlbumName(for folderURL: URL, using found: [Song]) {
+        for (dir, _) in Self.groupedByFolder(found) {
+            refreshAlbumName(forAlbumFolder: dir, using: found)
+        }
+    }
+
+    private func refreshAlbumName(forAlbumFolder folderURL: URL, using found: [Song]) {
         let foundByID = Dictionary(found.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let folderPath = folderURL.standardizedFileURL.path
-        let folderSongs = songs.filter { $0.url.standardizedFileURL.path.hasPrefix(folderPath) }
+        // Only songs directly in this folder (a subfolder is its own album).
+        let isInFolder: (Song) -> Bool = { $0.url.deletingLastPathComponent().standardizedFileURL.path == folderPath }
+        let folderSongs = songs.filter(isInFolder)
         guard !folderSongs.isEmpty else { return }
 
         let candidates = folderSongs.map { foundByID[$0.id] ?? $0 }
@@ -646,7 +667,7 @@ final class LibraryViewModel: ObservableObject {
         albumMappings[folderURL.path] = name
         AlbumMappingStore.save(albumMappings)
         var renamed: [Song] = []
-        for i in songs.indices where songs[i].url.standardizedFileURL.path.hasPrefix(folderPath) {
+        for i in songs.indices where isInFolder(songs[i]) {
             songs[i].album = name
             renamed.append(songs[i])
         }
@@ -741,7 +762,8 @@ final class LibraryViewModel: ObservableObject {
         hiddenSongs.removeAll { $0.folderKey == folderKey }
         db.deleteFolder(key: folderKey)                 // also forgets its hidden songs
         BookmarkStore.shared.removeBookmark(forFolderPath: folder.path)
-        albumMappings.removeValue(forKey: folder.path)
+        let mappingKey = folder.standardizedFileURL.path
+        albumMappings = albumMappings.filter { $0.key != mappingKey && $0.key != folder.path && !$0.key.hasPrefix(mappingKey + "/") }
         AlbumMappingStore.save(albumMappings)
         scheduleRebuildAlbumBuckets()
     }

@@ -15,37 +15,63 @@ class SongLoader {
         var needsLookup: [(raw: Song, shown: Song)]
     }
 
-    /// Fast import: read tags from every audio file in a folder (several at once), no network.
+    /// Fast import: read tags from every audio file in a folder and its subfolders (several at
+    /// once), no network. Each subfolder can have its own cover image (cover.jpg, folder.png…).
     /// NOTE: Security scope is managed by the caller (FolderPicker + SecurityScopeKeeper).
     static func scanLocal(from folderURL: URL) async -> LocalScan {
         // ❗️Do NOT open/close security scope here — it’s kept alive by the caller.
-
-        // Get all files (non-hidden)
-        guard let files = try? FileManager.default.contentsOfDirectory(
-            at: folderURL,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        ) else {
-            print("⚠️ Could not read folder: \(folderURL)")
+        let files = listFiles(in: folderURL)
+        let audioFiles = files.filter { allowedExtensions.contains($0.pathExtension.lowercased()) }
+        guard !audioFiles.isEmpty else {
+            print("⚠️ No songs in \(folderURL.lastPathComponent)")
             return LocalScan(songs: [], needsLookup: [])
         }
 
-        let audioFiles = files.filter { allowedExtensions.contains($0.pathExtension.lowercased()) }
-
-        // Fallback cover from an image in the folder; stored once, shared by every song that needs it.
-        let fallbackArtworkID = (bestAlbumArtwork(in: files) ?? defaultCoverData).map { ArtworkStore.shared.save($0) }
-        let scan = await scan(audioFiles, fallbackArtworkID: fallbackArtworkID)
-        print("⚡️ Scanned \(scan.songs.count) songs in \(folderURL.lastPathComponent) — \(scan.needsLookup.count) need an online lookup")
+        // Fallback cover per folder, from an image in it; stored once, shared by its songs.
+        let byFolder = Dictionary(grouping: files) { $0.deletingLastPathComponent().standardizedFileURL.path }
+        var coverIDs: [String: String] = [:]
+        for (dir, dirFiles) in byFolder where dirFiles.contains(where: { allowedExtensions.contains($0.pathExtension.lowercased()) }) {
+            if let data = bestAlbumArtwork(in: dirFiles) { coverIDs[dir] = ArtworkStore.shared.save(data) }
+        }
+        let scan = await scan(audioFiles, root: folderURL) { url in
+            coverIDs[url.deletingLastPathComponent().standardizedFileURL.path] ?? defaultCoverArtworkID
+        }
+        print("⚡️ Scanned \(scan.songs.count) songs in \(folderURL.lastPathComponent) (\(byFolder.count) folders) — \(scan.needsLookup.count) need an online lookup")
         return scan
+    }
+
+    /// Every visible file in a folder and its subfolders (up to 8 levels deep; packages skipped).
+    static func listFiles(in folderURL: URL, maxDepth: Int = 8) -> [URL] {
+        guard let enumerator = FileManager.default.enumerator(
+            at: folderURL,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles, .skipsPackageDescendants]
+        ) else {
+            print("⚠️ Could not read folder: \(folderURL)")
+            return []
+        }
+        var files: [URL] = []
+        while let url = enumerator.nextObject() as? URL {
+            let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
+            if isDirectory {
+                if enumerator.level >= maxDepth { enumerator.skipDescendants() }
+            } else {
+                files.append(url)
+            }
+        }
+        // Stable order: by folder, then file name (the enumerator's order isn't guaranteed).
+        return files.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
     }
 
     /// Reads songs the user picked one by one (no folder access, so no folder cover image to fall back on).
     static func scanFiles(_ urls: [URL]) async -> LocalScan {
         let audioFiles = urls.filter { allowedExtensions.contains($0.pathExtension.lowercased()) }
-        return await scan(audioFiles, fallbackArtworkID: defaultCoverArtworkID)
+        return await scan(audioFiles, root: nil) { _ in defaultCoverArtworkID }
     }
 
-    private static func scan(_ audioFiles: [URL], fallbackArtworkID: String?) async -> LocalScan {
+    /// - root: the folder the user picked, so songs in Artist/Album subfolders can take the
+    ///   artist from the folder name when their tags have none.
+    private static func scan(_ audioFiles: [URL], root: URL?, fallbackArtworkID: (URL) -> String?) async -> LocalScan {
 
         // Read tags with limited parallelism (file I/O bound; too many at once just thrashes).
         let maxConcurrent = 4
@@ -57,8 +83,8 @@ class SongLoader {
                 let i = next, url = audioFiles[i]
                 next += 1
                 group.addTask {
-                    let raw = extractMetadata(from: url)
-                    return (i, raw, MetadataEnricher.enrichLocal(raw))
+                    let raw = await extractMetadata(from: url, root: root)
+                    return (i, raw, await MetadataEnricher.enrichLocal(raw))
                 }
             }
             for _ in 0..<min(maxConcurrent, audioFiles.count) { addNext() }
@@ -71,7 +97,7 @@ class SongLoader {
         var scan = LocalScan(songs: [], needsLookup: [])
         for case let (raw, local)? in results {
             var song = local
-            if song.artworkID == nil { song.artworkID = fallbackArtworkID }
+            if song.artworkID == nil { song.artworkID = fallbackArtworkID(song.url) }
             if song.album.isEmpty  { song.album  = raw.album }
             if song.artist.isEmpty { song.artist = raw.artist }
             if song.title.isEmpty  { song.title  = raw.title }
@@ -134,44 +160,50 @@ class SongLoader {
     /// Artwork ID of the placeholder cover given to songs that have no art of their own.
     static let defaultCoverArtworkID: String? = defaultCoverData.map { ArtworkStore.shared.save($0) }
 
-    /// Extract AVMetadata and fallback fields from a file.
-    private static func extractMetadata(from fileURL: URL) -> Song {
-        let asset = AVAsset(url: fileURL)
+    /// Reads a file's tags (title, artist, album, cover, genre, track number, duration),
+    /// with fallbacks from the file and folder names.
+    /// - root: the picked folder; for a song at Artist/Album/song.mp3 under it, a missing artist
+    ///   falls back to "Artist" (otherwise to the song's own folder name, as before).
+    static func extractMetadata(from fileURL: URL, root: URL? = nil) async -> Song {
+        let asset = AVURLAsset(url: fileURL)
         let filename = fileURL.deletingPathExtension().lastPathComponent
-        let folderName = fileURL.deletingLastPathComponent().lastPathComponent
+        let folderURL = fileURL.deletingLastPathComponent()
+        var folderName = folderURL.lastPathComponent
+        if let root {
+            let rootPath = root.standardizedFileURL.path
+            let parent = folderURL.deletingLastPathComponent()
+            if folderURL.standardizedFileURL.path != rootPath,
+               parent.standardizedFileURL.path.hasPrefix(rootPath) {
+                folderName = parent.lastPathComponent      // Artist/Album/song → "Artist"
+            }
+        }
 
         var title = filename
         var artist: String? = nil
         var album: String? = nil
         var artworkData: Data? = nil
         var genre: String? = nil
-        let duration = CMTimeGetSeconds(asset.duration)
         var trackNumber: Int? = nil
 
+        let (durationTime, common, formats) = (try? await asset.load(.duration, .commonMetadata, .availableMetadataFormats))
+            ?? (.zero, [], [])
+        let duration = durationTime.isNumeric ? CMTimeGetSeconds(durationTime) : 0
+
         // Common tag pass
-        for meta in asset.commonMetadata {
+        for meta in common {
             switch meta.commonKey?.rawValue {
             case "title":
-                title = meta.stringValue ?? title
+                title = (try? await meta.load(.stringValue)) ?? nil ?? title
             case "artist":
-                artist = meta.stringValue
+                artist = (try? await meta.load(.stringValue)) ?? nil
             case "albumName":
-                album = meta.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+                album = ((try? await meta.load(.stringValue)) ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines)
             case "artwork":
-                artworkData = meta.dataValue
+                artworkData = (try? await meta.load(.dataValue)) ?? nil
             case "genre":
-                genre = meta.stringValue
+                genre = (try? await meta.load(.stringValue)) ?? nil
             case "trackNumber":
-                if let number = meta.numberValue?.intValue, (1...99).contains(number) {
-                    trackNumber = number
-                } else if let stringValue = meta.stringValue {
-                    let parts = stringValue.components(separatedBy: "/")
-                    if let first = parts.first,
-                       let num = Int(first.trimmingCharacters(in: .whitespaces)),
-                       (1...99).contains(num) {
-                        trackNumber = num
-                    }
-                }
+                trackNumber = await parseTrack(meta)
             default:
                 break
             }
@@ -183,35 +215,19 @@ class SongLoader {
                 AVMetadataIdentifier.id3MetadataTrackNumber.rawValue,   // "TRCK"
                 AVMetadataIdentifier.iTunesMetadataTrackNumber.rawValue // "trkn"
             ]
-
-            func parseTrack(_ item: AVMetadataItem) -> Int? {
-                if let n = item.numberValue?.intValue, (1...99).contains(n) { return n }
-                if let s = item.stringValue {
-                    let cleaned = s.replacingOccurrences(of: "of", with: "/")
-                    let first = cleaned
-                        .components(separatedBy: CharacterSet(charactersIn: "/ -_"))
-                        .first?
-                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    if let n = Int(first), (1...99).contains(n) { return n }
-                }
-                return nil
-            }
-
-            outer: for format in asset.availableMetadataFormats {
-                for item in asset.metadata(forFormat: format) {
+            outer: for format in formats {
+                let items = (try? await asset.loadMetadata(for: format)) ?? []
+                for item in items {
                     let isCommonTrack = (item.commonKey?.rawValue == "trackNumber")
                     let isAllowedID = item.identifier.map { allowedIDs.contains($0.rawValue) } ?? false
                     guard isCommonTrack || isAllowedID else { continue }
-                    if let n = parseTrack(item) {
+                    if let n = await parseTrack(item) {
                         trackNumber = n
                         break outer
                     }
                 }
             }
         }
-
-        // Final sanity
-        if let tn = trackNumber, !(1...99).contains(tn) { trackNumber = nil }
 
         // Filename rescue (e.g., "01 - Title", "1. Title", "01_Title")
         if trackNumber == nil {
@@ -241,5 +257,19 @@ class SongLoader {
             genre: genre?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
             trackNumber: trackNumber ?? 0
         )
+    }
+
+    /// A track number (1–99) from a tag: a number, or text like "3", "3/12", "3 of 12".
+    private static func parseTrack(_ item: AVMetadataItem) async -> Int? {
+        if let n = ((try? await item.load(.numberValue)) ?? nil)?.intValue, (1...99).contains(n) { return n }
+        if let s = (try? await item.load(.stringValue)) ?? nil {
+            let cleaned = s.replacingOccurrences(of: "of", with: "/")
+            let first = cleaned
+                .components(separatedBy: CharacterSet(charactersIn: "/ -_"))
+                .first?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if let n = Int(first), (1...99).contains(n) { return n }
+        }
+        return nil
     }
 }
