@@ -1,0 +1,10 @@
+# GitHub Pages site for CloudTune's public pages (privacy policy, support).
+# Served from the `docs` folder of `main`.
+title: CloudTune
+description: A music player for the music you own.
+theme: jekyll-theme-primer
+
+# Shown on every page that needs a contact. Change it here only.
+support_email: support@example.com
+developer: Robert Houst
+privacy_effective_date: December 16, 2026
