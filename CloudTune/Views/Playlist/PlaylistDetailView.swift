@@ -37,6 +37,7 @@ struct PlaylistDetailView: View {
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button { showEditSheet = true } label: { Image(systemName: "pencil") }
+                    .accessibilityLabel("Edit playlist")
             }
         }
         .sheet(isPresented: $showEditSheet) {
@@ -45,8 +46,8 @@ struct PlaylistDetailView: View {
                 .environmentObject(libraryVM)
         }
         .onAppear(perform: loadPlaylistSongs)
-        .onChange(of: libraryVM.songsVersion) { _ in loadPlaylistSongs() }
-        .onChange(of: playlist.songIDs) { _ in loadPlaylistSongs() }
+        .onChange(of: libraryVM.songsVersion) { loadPlaylistSongs() }
+        .onChange(of: playlist.songIDs) { loadPlaylistSongs() }
     }
 
     // MARK: - Sections
@@ -209,7 +210,7 @@ private struct InlinePlaylistSongRow: View {
                     .font(.subheadline)
                     .foregroundColor(.primary)
                     .lineLimit(2)
-                Text(metadata.artist ?? "Unknown Artist")
+                Text(metadata.artist.isEmpty ? "Unknown Artist" : metadata.artist)
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .lineLimit(1)
@@ -219,6 +220,7 @@ private struct InlinePlaylistSongRow: View {
 
             if isPlaying {
                 Image(systemName: "waveform.circle.fill")
+                    .accessibilityLabel("Now playing")
                     .foregroundColor(Color("appAccent"))
                     .imageScale(.large)
                     .transition(.opacity)

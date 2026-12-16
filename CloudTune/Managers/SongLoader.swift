@@ -34,6 +34,18 @@ class SongLoader {
 
         // Fallback cover from an image in the folder; stored once, shared by every song that needs it.
         let fallbackArtworkID = (bestAlbumArtwork(in: files) ?? defaultCoverData).map { ArtworkStore.shared.save($0) }
+        let scan = await scan(audioFiles, fallbackArtworkID: fallbackArtworkID)
+        print("⚡️ Scanned \(scan.songs.count) songs in \(folderURL.lastPathComponent) — \(scan.needsLookup.count) need an online lookup")
+        return scan
+    }
+
+    /// Reads songs the user picked one by one (no folder access, so no folder cover image to fall back on).
+    static func scanFiles(_ urls: [URL]) async -> LocalScan {
+        let audioFiles = urls.filter { allowedExtensions.contains($0.pathExtension.lowercased()) }
+        return await scan(audioFiles, fallbackArtworkID: defaultCoverArtworkID)
+    }
+
+    private static func scan(_ audioFiles: [URL], fallbackArtworkID: String?) async -> LocalScan {
 
         // Read tags with limited parallelism (file I/O bound; too many at once just thrashes).
         let maxConcurrent = 4
@@ -66,7 +78,6 @@ class SongLoader {
             scan.songs.append(song)
             if MetadataEnricher.needsOnlineLookup(local) { scan.needsLookup.append((raw, song)) }
         }
-        print("⚡️ Scanned \(scan.songs.count) songs in \(folderURL.lastPathComponent) — \(scan.needsLookup.count) need an online lookup")
         return scan
     }
 

@@ -39,16 +39,15 @@ struct SettingsView: View {
             .fileImporter(
                 isPresented: $showSongPicker,
                 allowedContentTypes: [.audio],   // MP3, FLAC, M4A, WAV, AIFF, …
-                allowsMultipleSelection: false
+                allowsMultipleSelection: true
             ) { result in
                 switch result {
                 case .success(let urls):
-                    guard let url = urls.first else { return }
+                    // Only the picked songs, played from where they are (nothing is copied).
                     Task {
-                        await MainActor.run { importState.isImporting = true }
-                        let folder = url.deletingLastPathComponent()
-                        await libraryVM.importAndEnrich(folder)
-                        await MainActor.run { importState.isImporting = false }
+                        importState.isImporting = true
+                        await libraryVM.importFiles(urls)
+                        importState.isImporting = false
                     }
                 case .failure(let error):
                     print("❌ Failed to import song: \(error)")
@@ -137,7 +136,7 @@ struct SettingsView: View {
             Button {
                 showSongPicker = true
             } label: {
-                Label("Import Song", systemImage: "music.note")
+                Label("Import Songs", systemImage: "music.note")
                     .fontWeight(.medium)
                     .padding(.vertical, 6)
                     .foregroundStyle(.tint)
@@ -348,6 +347,21 @@ struct ImportManagerView: View {
     var body: some View {
         NavigationStack {
             List {
+                if !libraryVM.importedFiles.isEmpty {
+                    Section(header: Text("Imported Songs").font(.headline).foregroundColor(Color("appAccent")),
+                            footer: Text("Removing a song only removes it from CloudTune. The file stays where it is.")) {
+                        ForEach(libraryVM.importedFiles, id: \.self) { file in
+                            Text(file.deletingPathExtension().lastPathComponent)
+                                .lineLimit(1)
+                        }
+                        .onDelete { offsets in
+                            for url in offsets.map({ libraryVM.importedFiles[$0] }) {
+                                libraryVM.removeImportedFile(url)
+                            }
+                        }
+                    }
+                }
+
                 Section(header: Text("Imported Folders").font(.headline).foregroundColor(Color("appAccent"))) {
                     if libraryVM.savedFolders.isEmpty {
                         Text("No folders imported.")
@@ -400,17 +414,5 @@ struct ImportManagerView: View {
                 }
             }
         }
-    }
-}
-
-struct NavigationUtil {
-    static func setRootView<V: View>(destination: V) {
-        guard let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
-              let window = windowScene.windows.first else {
-            return
-        }
-
-        window.rootViewController = UIHostingController(rootView: destination)
-        window.makeKeyAndVisible()
     }
 }

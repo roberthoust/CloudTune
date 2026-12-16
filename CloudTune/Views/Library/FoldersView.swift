@@ -47,6 +47,7 @@ struct FoldersView: View {
                         .imageScale(.large)
                         .foregroundColor(Color("appAccent"))
                 }
+                .accessibilityLabel(isGridView ? "Show as list" : "Show as grid")
                 .padding(.trailing, 20)
             }
 
@@ -66,6 +67,12 @@ struct FoldersView: View {
                     .animation(.easeInOut(duration: 0.3), value: isGridView)
                 }
                 Spacer(minLength: 100) // extra scroll space so MiniPlayer doesn't overlap folder names
+            }
+            .overlay {
+                if libraryVM.savedFolders.isEmpty {
+                    ContentUnavailableView("No Folders", systemImage: "folder",
+                                           description: Text("Songs you imported one by one are under Songs. Add a folder with + in the Library tab."))
+                }
             }
             .padding(.top, 6)
             .onAppear { rebuildGroups() }
@@ -165,8 +172,9 @@ struct FoldersView: View {
             // Stable sort by folder name
             result.sort { $0.0.lastPathComponent.localizedCaseInsensitiveCompare($1.0.lastPathComponent) == .orderedAscending }
 
+            let groups = result   // hand a finished copy to the main actor
             await MainActor.run {
-                self.groups = result
+                self.groups = groups
             }
         }
     }

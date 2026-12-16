@@ -378,4 +378,26 @@ struct CloudTuneTests {
         _ = try await MetadataEnricher.enrich(song)
         #expect(try fm.contentsOfDirectory(atPath: folder.path) == ["Artist - Title.mp3"])
     }
+
+    // MARK: - Songs imported on their own
+
+    @Test func singleFileSongFollowsItsBookmark() throws {
+        let db = try LibraryDatabase(dbQueue: DatabaseQueue())
+        let file = URL(fileURLWithPath: "/Downloads/Loose Song.mp3")
+        db.saveFolder(key: "/Downloads/Loose Song.mp3", url: file)   // the file is its own source
+        db.saveSongs([Song(id: "loose", title: "Loose Song", artist: "A", album: "B", duration: 1, url: file)])
+        db.waitForPendingWrites()
+        #expect(db.fetchSongs().first?.url.path == "/Downloads/Loose Song.mp3")
+
+        // After iOS moves things, the song follows the file's resolved bookmark.
+        db.setFolderLocations(["/Downloads/Loose Song.mp3": URL(fileURLWithPath: "/New/Place/Loose Song.mp3")])
+        #expect(db.fetchSongs().first?.url.path == "/New/Place/Loose Song.mp3")
+    }
+
+    @Test func songFilesAreToldApartFromFolders() {
+        #expect(LibraryViewModel.isSongFile(URL(fileURLWithPath: "/a/Song.FLAC")))
+        #expect(LibraryViewModel.isSongFile(URL(fileURLWithPath: "/a/b/Track 01.mp3")))
+        #expect(!LibraryViewModel.isSongFile(URL(fileURLWithPath: "/a/Album", isDirectory: true)))
+        #expect(!LibraryViewModel.isSongFile(URL(fileURLWithPath: "/a/cover.jpg")))
+    }
 }

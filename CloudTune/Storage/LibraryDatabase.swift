@@ -126,8 +126,8 @@ final class LibraryDatabase {
 
         // Clean up titles imported before SongTitle existed ("04 21 Savage - Bad Guy" → "Bad Guy").
         // v4 runs it again after the artist match learned to ignore punctuation ("Tyler The Creator -- …").
-        migrator.registerMigration("v3-clean-titles", migrate: cleanStoredTitles)
-        migrator.registerMigration("v4-clean-titles-punctuation", migrate: cleanStoredTitles)
+        migrator.registerMigration("v3-clean-titles") { db in try cleanStoredTitles(db) }
+        migrator.registerMigration("v4-clean-titles-punctuation") { db in try cleanStoredTitles(db) }
 
         // Album details from MusicBrainz (year, genre, track list), one row per album.
         // Albums that weren't found are kept too, so they aren't searched again every launch.
@@ -216,7 +216,8 @@ final class LibraryDatabase {
         func song(folderURLs: [String: URL]) -> Song {
             let url: URL
             if let folderID, let base = folderURLs[folderID], let relativePath {
-                url = base.appendingPathComponent(relativePath)
+                // An empty relative path means the source is the song file itself (imported on its own).
+                url = relativePath.isEmpty ? base : base.appendingPathComponent(relativePath)
             } else {
                 url = URL(fileURLWithPath: localPath ?? "")
             }
@@ -355,9 +356,9 @@ final class LibraryDatabase {
         let path = BookmarkStore.normalizePath(song.url.path)
         let match = folderLocations
             .map { (key: $0.key, base: BookmarkStore.normalizePath($0.value.path)) }
-            .filter { path.hasPrefix($0.base + "/") }
+            .filter { path == $0.base || path.hasPrefix($0.base + "/") }   // == : a song imported on its own
             .max { $0.base.count < $1.base.count }
-        let relative = match.map { String(path.dropFirst($0.base.count + 1)) }
+        let relative = match.map { $0.base == path ? "" : String(path.dropFirst($0.base.count + 1)) }
         return SongRecord(song: song, folderID: match?.key, relativePath: relative)
     }
 

@@ -131,6 +131,18 @@ struct PlaylistScreen: View {
                 }
             }
         }
+        .overlay {
+            if playlistVM.playlists.isEmpty {
+                ContentUnavailableView {
+                    Label("No Playlists", systemImage: "music.note.list")
+                } description: {
+                    Text("Make one here, or from the player's ••• menu.")
+                } actions: {
+                    Button("New Playlist") { showCreateSheet = true }
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+        }
             
         .navigationTitle("Playlists")
         .toolbar {
@@ -146,6 +158,7 @@ struct PlaylistScreen: View {
                         .imageScale(.large)
                         .foregroundColor(Color("appAccent"))
                 }
+                .accessibilityLabel(viewMode == .grid ? "Show as list" : "Show as grid")
             }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button(action: { showCreateSheet = true }) {
