@@ -6,9 +6,14 @@ An iPhone music player for the music you own. Point it at a folder in the Files 
 
 Built with Swift, SwiftUI, AVAudioEngine, SQLite (GRDB) and StoreKit 2. No accounts, no tracking, no server.
 
-<!-- Screenshots (demo song / CC0 art only):
-<img src="docs/screenshots/library.png" width="250"> <img src="docs/screenshots/player.png" width="250">
--->
+<p>
+<img src="docs/screenshots/01-player.png" width="200" alt="Now playing">
+<img src="docs/screenshots/02-albums.png" width="200" alt="Albums">
+<img src="docs/screenshots/03-album.png" width="200" alt="An album">
+<img src="docs/screenshots/04-speed-pitch.png" width="200" alt="Speed and pitch">
+</p>
+
+<sub>Screenshots use made-up artists and generated covers.</sub>
 
 ## Features
 
