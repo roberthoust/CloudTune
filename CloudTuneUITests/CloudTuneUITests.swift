@@ -21,7 +21,7 @@ final class CloudTuneUITests: XCTestCase {
         app.launch()
 
         let trySample = app.buttons["Try a Sample Song"]
-        if !trySample.waitForExistence(timeout: 10) {
+        if !trySample.waitForExistence(timeout: 30) {
             throw XCTSkip("The library isn't empty, so there's no welcome screen to test.")
         }
         XCTAssertTrue(app.buttons["Add a Music Folder"].exists)
@@ -29,18 +29,20 @@ final class CloudTuneUITests: XCTestCase {
         // The sample song opens the full player and plays.
         trySample.tap()
         let pause = app.buttons["Pause"].firstMatch
-        XCTAssertTrue(pause.waitForExistence(timeout: 10), "The player didn't open playing the sample song")
+        XCTAssertTrue(pause.waitForExistence(timeout: 30), "The player didn't open playing the sample song")
         XCTAssertTrue(app.buttons["Next"].exists)
 
         // Pause and play again.
         pause.tap()
-        XCTAssertTrue(app.buttons["Play"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Play"].firstMatch.waitForExistence(timeout: 20))
 
         // Without Pro, the equalizer opens the CloudTune Pro screen.
-        let equalizer = app.buttons["Equalizer, requires CloudTune Pro"]
-        XCTAssertTrue(equalizer.waitForExistence(timeout: 5))
+        // (GitHub's shared Macs are slow, hence the long waits.)
+        let equalizer = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Equalizer'")).firstMatch
+        XCTAssertTrue(equalizer.waitForExistence(timeout: 20), "No equalizer button")
+        XCTAssertEqual(equalizer.label, "Equalizer, requires CloudTune Pro")
         equalizer.tap()
-        XCTAssertTrue(app.staticTexts["CloudTune Pro"].waitForExistence(timeout: 5), "The Pro screen didn't open")
+        XCTAssertTrue(app.staticTexts["CloudTune Pro"].waitForExistence(timeout: 20), "The Pro screen didn't open")
         XCTAssertTrue(app.staticTexts["The equalizer is part of CloudTune Pro."].exists)
     }
 
