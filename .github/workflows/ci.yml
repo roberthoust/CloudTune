@@ -25,13 +25,24 @@ jobs:
           xcodebuild -version
           xcrun simctl list devices available | grep -E "iPhone 16 " | head -5
 
+      - name: Start the simulator
+        run: |
+          # An iPhone 16 on the iOS version this Xcode builds for (newer runtimes may be installed too).
+          SDK=$(xcrun --sdk iphonesimulator --show-sdk-version | tr . -)
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for r in d if r.endswith('iOS-$SDK') for x in d[r] if x['name']=='iPhone 16'))")
+          echo "iPhone 16, iOS $SDK: $UDID"
+          echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+
       - name: Unit and UI tests
         run: |
           set -o pipefail
           xcodebuild test \
             -project CloudTune.xcodeproj \
             -scheme CloudTune \
-            -destination 'platform=iOS Simulator,name=iPhone 16' \
+            -destination "id=$SIM_UDID" \
+            -parallel-testing-enabled NO \
             -derivedDataPath DerivedData \
             -resultBundlePath TestResults.xcresult \
             -only-testing:CloudTuneTests \
