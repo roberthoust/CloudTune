@@ -18,6 +18,9 @@ final class CloudTuneUITests: XCTestCase {
     @MainActor
     func testWelcomeSampleSongAndPaywall() throws {
         let app = XCUIApplication()
+        // Start without Pro. The unit tests run inside the app on the same simulator, and their
+        // test purchase can leave "Pro" saved in the app's settings.
+        app.launchArguments += ["-pro.isPro", "NO"]
         app.launch()
 
         let trySample = app.buttons["Try a Sample Song"]
