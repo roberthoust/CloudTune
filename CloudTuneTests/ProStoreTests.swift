@@ -93,9 +93,14 @@ struct ProStoreTests {
         await reinstalled.refresh()
         #expect(reinstalled.isPro)
 
-        // Refunded / removed: Pro goes away.
+        // Refunded / removed: Pro goes away. The test StoreKit takes a moment to report the
+        // removal (longer on slow CI machines), so check again for up to 15 seconds.
         session.clearTransactions()
-        await reinstalled.refresh()
+        for _ in 0..<30 {
+            await reinstalled.refresh()
+            if !reinstalled.isPro { break }
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
         #expect(!reinstalled.isPro)
     }
 }
